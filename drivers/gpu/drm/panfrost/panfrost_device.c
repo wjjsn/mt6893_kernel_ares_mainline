@@ -146,6 +146,9 @@ static int panfrost_regulator_init(struct panfrost_device *pfdev)
 {
 	int ret, i;
 
+	if (!pfdev->comp->num_supplies)
+		return 0;
+
 	pfdev->regulators = devm_kzalloc_objs(pfdev->base.dev,
 					      *pfdev->regulators,
 					      pfdev->comp->num_supplies);

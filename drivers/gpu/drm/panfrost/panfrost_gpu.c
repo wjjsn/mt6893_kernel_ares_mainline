@@ -244,6 +244,8 @@ static const struct panfrost_model gpu_models[] = {
 
 	GPU_MODEL(g68, 0x9004,
 		  GPU_REV(g68, 1, 0), GPU_REV(g68, 1, 1)),
+	GPU_MODEL(g77, 0x9080,
+		  GPU_REV(g77, 0, 0), GPU_REV(g77, 0, 1)),
 	{0},
 };
 
@@ -329,11 +331,20 @@ static int panfrost_gpu_init_features(struct panfrost_device *pfdev)
 
 	gpu_id = pfdev->features.id;
 
+	/* Prefer exact product IDs before matching the architectural family. */
 	for (model = gpu_models; model->name; model++) {
-		int best = -1;
+		if (gpu_id == model->id)
+			break;
+	}
+	if (!model->name) {
+		for (model = gpu_models; model->name; model++) {
+			if (panfrost_model_eq(pfdev, model->id))
+				break;
+		}
+	}
 
-		if (!panfrost_model_eq(pfdev, model->id))
-			continue;
+	if (model->name) {
+		int best = -1;
 
 		name = model->name;
 		hw_feat = model->features;
@@ -348,8 +359,6 @@ static int panfrost_gpu_init_features(struct panfrost_device *pfdev)
 
 		if (best >= 0)
 			hw_issues |= model->revs[best].issues;
-
-		break;
 	}
 
 	if (!model->name) {
