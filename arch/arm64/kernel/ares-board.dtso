@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/mediatek,mt6893-power.h>
+#include "../boot/dts/mediatek/mt6893-pinfunc.h"
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	model = "Xiaomi Redmi K40 Gaming (ares)";
+	compatible = "xiaomi,ares", "mediatek,mt6893";
+
+	aliases {
+		i2c4 = "/i2c4@11D02000";
+		i2c5 = "/i2c5@11F00000";
+		i2c9 = "/i2c9@11CB1000";
+		spi6 = "/spi6@1101d000";
+	};
+
+	/* LK supplies the board's already-enabled VUSB rail. */
+	ares_vusb: regulator-ares-vusb {
+		compatible = "regulator-fixed";
+		regulator-name = "ares-vusb";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+
+	/* Keep the UFS VCC already enabled by LK until PMIC support is wired. */
+	ares_ufs_vcc: regulator-ares-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ares-ufs-vcc";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+
+	ares_ufs_phy: phy@11fa0000 {
+		compatible = "mediatek,mt8183-ufsphy";
+		reg = <0x0 0x11fa0000 0x0 0xc000>;
+		#phy-cells = <0>;
+		clocks = <&infracfg_ao_clk 45>, <&infracfg_ao_clk 46>;
+		clock-names = "unipro", "mp";
+	};
+
+	pinctrl {
+		compatible = "mediatek,mt6893-pinctrl";
+		interrupt-controller;
+		#address-cells = <0>;
+		#interrupt-cells = <2>;
+		reg = <0 0x10005000 0 0x1000>, <0 0x11c20000 0 0x1000>,
+		      <0 0x11d10000 0 0x1000>, <0 0x11e20000 0 0x1000>,
+		      <0 0x11e70000 0 0x1000>, <0 0x11ea0000 0 0x1000>,
+		      <0 0x11f20000 0 0x1000>, <0 0x11f30000 0 0x1000>,
+		      <0 0x1000b000 0 0x1000>;
+		reg-names = "base", "rm", "bm", "lm", "lb", "rt", "lt", "tm", "eint";
+
+		ares_i2c9_pins: i2c9-pins {
+			pins {
+				pinmux = <PINMUX_GPIO120__FUNC_SCL9>,
+					 <PINMUX_GPIO121__FUNC_SDA9>;
+				input-enable;
+			};
+		};
+
+		ares_i2c5_pins: i2c5-pins {
+			pins {
+				pinmux = <PINMUX_GPIO202__FUNC_SCL5>,
+					 <PINMUX_GPIO203__FUNC_SDA5>;
+				input-enable;
+			};
+		};
+
+		ares_i2c4_pins: i2c4-pins {
+			pins {
+				pinmux = <PINMUX_GPIO139__FUNC_SCL4>,
+					 <PINMUX_GPIO140__FUNC_SDA4>;
+				input-enable;
+			};
+		};
+
+		ares_touch_pins: touch-pins {
+			spi-pins {
+				pinmux = <PINMUX_GPIO0__FUNC_SPI6_CLK>,
+					 <PINMUX_GPIO1__FUNC_SPI6_CSB>,
+					 <PINMUX_GPIO2__FUNC_SPI6_MI>,
+					 <PINMUX_GPIO3__FUNC_SPI6_MO>;
+				drive-strength = <2>;
+			};
+
+			irq-pin {
+				pinmux = <PINMUX_GPIO21__FUNC_GPIO21>;
+				input-enable;
+			};
+		};
+	};
+
+	i2c9@11CB1000 {
+		/* AP transfers use the register bank at controller offset 0x100. */
+		reg = <0 0x11cb1100 0 0x100>, <0 0x11000900 0 0x80>;
+	};
+
+	i2c4@11D02000 {
+		/* Stock ch_offset_default selects the AP register bank. */
+		reg = <0 0x11d02100 0 0x100>, <0 0x11000380 0 0x80>;
+	};
+};
+
+&{/syscon@10000000} {
+	compatible = "mediatek,mt6893-topckgen", "syscon";
+};
+
+&{/syscon@10001000} {
+	compatible = "mediatek,mt6893-infracfg-ao", "syscon", "simple-mfd";
+	#reset-cells = <1>;
+};
+
+&{/kp@10010000} {
+	compatible = "mediatek,mt6779-keypad";
+	clocks = <&clk32k>;
+	clock-names = "kpd";
+	keypad,num-rows = <3>;
+	keypad,num-columns = <3>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)>;
+	debounce-delay-ms = <32>;
+};
+
+&{/pwrap@10026000} {
+	compatible = "mediatek,mt6893-pwrap";
+	clocks = <&infracfg_ao_clk 1>, <&infracfg_ao_clk 0>,
+		 <&topckgen_clk 34>, <&ulposc>;
+	clock-names = "spi", "wrap", "ulposc", "ulposc_osc";
+
+	mt6359-pmic {
+		compatible = "mediatek,mt6359";
+		interrupt-parent = <&pio>;
+		interrupts = <222 IRQ_TYPE_LEVEL_HIGH>;
+
+		regulators {
+			ares_gpu_sram: ldo_vsram_others {
+				regulator-name = "VSRAM_OTHERS";
+				regulator-enable-ramp-delay = <240>;
+			};
+
+			ares_panel_vddi: ldo_vm18 {
+				regulator-name = "VM18";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			ares_panel_vci: ldo_vibr {
+				regulator-name = "VIBR";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+			};
+		};
+
+		mt6359_rtc {
+			compatible = "mediatek,mt6358-rtc";
+		};
+
+		keys {
+			compatible = "mediatek,mt6359-keys";
+
+			power {
+				linux,keycodes = <KEY_POWER>;
+			};
+		};
+	};
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	spmi@10027000 {
+		compatible = "mediatek,mt6893-spmi", "mediatek,mt6873-spmi";
+		reg = <0 0x10027000 0 0xe00>, <0 0x10029000 0 0x100>;
+		reg-names = "pmif", "spmimst";
+		clocks = <&infracfg_ao_clk 1>, <&infracfg_ao_clk 0>,
+			 <&topckgen_clk 253>;
+		clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		mt6315@7 {
+			compatible = "mediatek,mt6315-regulator";
+			reg = <7 0>;
+
+			regulators {
+				ares_gpu_core: vbuck1 {
+					regulator-name = "7_vbuck1";
+					regulator-enable-ramp-delay = <256>;
+				};
+			};
+		};
+	};
+};
+
+&{/scpsys@10006000} {
+	compatible = "mediatek,mt6893-scpsys", "syscon", "simple-mfd";
+
+	ares_gpu_pd: power-controller {
+		compatible = "mediatek,mt6893-power-controller";
+		mediatek,infracfg = <&infracfg_ao_clk>;
+		#power-domain-cells = <1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		power-domain@1 {
+			reg = <MT6893_POWER_DOMAIN_MFG0>;
+			domain-supply = <&ares_gpu_sram>;
+			clocks = <&topckgen_clk 210>;
+			clock-names = "mfg";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			power-domain@2 {
+				reg = <MT6893_POWER_DOMAIN_MFG1>;
+				domain-supply = <&ares_gpu_core>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				power-domain@3 {
+					reg = <MT6893_POWER_DOMAIN_MFG2>;
+				};
+
+				power-domain@4 {
+					reg = <MT6893_POWER_DOMAIN_MFG3>;
+				};
+
+				power-domain@5 {
+					reg = <MT6893_POWER_DOMAIN_MFG4>;
+				};
+
+				power-domain@6 {
+					reg = <MT6893_POWER_DOMAIN_MFG5>;
+				};
+
+				power-domain@7 {
+					reg = <MT6893_POWER_DOMAIN_MFG6>;
+				};
+			};
+		};
+	};
+};
+
+&{/mali@13000000} {
+	compatible = "mediatek,mt6893-mali", "arm,mali-valhall-jm";
+	interrupt-parent = <&gic>;
+	interrupts = <0 0x16c IRQ_TYPE_LEVEL_HIGH>, <0 0x16b IRQ_TYPE_LEVEL_HIGH>,
+		     <0 0x16a IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-names = "job", "mmu", "gpu";
+	clocks = <&topckgen_clk 210>, <&mfgcfg_clk 0>;
+	clock-names = "core", "bus";
+	power-domains = <&ares_gpu_pd MT6893_POWER_DOMAIN_MFG2>,
+			<&ares_gpu_pd MT6893_POWER_DOMAIN_MFG3>,
+			<&ares_gpu_pd MT6893_POWER_DOMAIN_MFG4>,
+			<&ares_gpu_pd MT6893_POWER_DOMAIN_MFG5>,
+			<&ares_gpu_pd MT6893_POWER_DOMAIN_MFG6>;
+	power-domain-names = "core0", "core1", "core2", "core3", "core4";
+};
+
+&{/ufshci@11270000} {
+	clocks = <&infracfg_ao_clk 57>, <&topckgen_clk 134>;
+	clock-names = "ufs", "ufs_sel";
+	freq-table-hz = <0 0 0 0>;
+	phys = <&ares_ufs_phy>;
+	vcc-supply = <&ares_ufs_vcc>;
+	resets = <&infracfg_ao_clk 0>, <&infracfg_ao_clk 1>,
+		 <&infracfg_ao_clk 3>, <&infracfg_ao_clk 2>;
+	reset-names = "hci_rst", "unipro_rst", "crypto_rst", "mphy_rst";
+	lanes-per-direction = <2>;
+	highspeed-gear = <4>;
+	mediatek,ufs-disable-mcq;
+	mediatek,ufs-broken-vcc;
+};
+
+&{/serial@11002000} {
+	clocks = <&clk26m>, <&infracfg_ao_clk 15>;
+	status = "okay";
+};
+
+&{/i2c9@11CB1000/bq27z561_i2c9@55} {
+	compatible = "ti,bq27z561";
+};
+
+&{/syscon@11cb2000} {
+	compatible = "mediatek,mt6893-imp-iic-wrap-e", "syscon";
+};
+
+&{/syscon@11f02000} {
+	compatible = "mediatek,mt6893-imp-iic-wrap-n", "syscon";
+};
+
+&{/syscon@11d05000} {
+	compatible = "mediatek,mt6893-imp-iic-wrap-s", "syscon";
+};
+
+&{/i2c9@11CB1000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_e_clk 1>, <&infracfg_ao_clk 112>;
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c9_pins>;
+};
+
+&{/i2c5@11F00000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_n_clk 0>, <&infracfg_ao_clk 112>;
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c5_pins>;
+};
+
+&{/i2c4@11D02000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_s_clk 2>, <&infracfg_ao_clk 112>;
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c4_pins>;
+};
+
+/* These vendor camera clients overlap and have no mainline driver. */
+&{/i2c4@11D02000/camera_eeprom1@51} { status = "disabled"; };
+&{/i2c4@11D02000/camera_eeprom4@51} { status = "disabled"; };
+&{/i2c4@11D02000/camera_sub@10} { status = "disabled"; };
+
+&{/i2c5@11F00000/subpmic@34} {
+	compatible = "mediatek,mt6360";
+	interrupt-parent = <&pio>;
+	interrupts = <24 IRQ_TYPE_LEVEL_LOW>;
+	interrupt-names = "IRQB";
+	interrupt-controller;
+	#address-cells = <0>;
+	#interrupt-cells = <1>;
+
+	charger {
+		compatible = "mediatek,mt6360-chg";
+		richtek,vinovp-microvolt = <6500000>;
+	};
+
+	tcpc {
+		compatible = "mediatek,mt6360-tcpc";
+		interrupts-extended = <&pio 25 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "PD_IRQB";
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "device";
+			power-role = "sink";
+			pd-disable;
+			typec-power-opmode = "default";
+		};
+	};
+
+	adc {
+		compatible = "mediatek,mt6360-adc";
+		#io-channel-cells = <1>;
+	};
+
+	regulator {
+		compatible = "mediatek,mt6360-regulator";
+
+		ares_touch_vdd: ldo5 {
+			regulator-name = "VMCH";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-boot-on;
+		};
+	};
+};
+
+/* Vendor configuration nodes are not stand-alone I2C devices. */
+&{/i2c5@11F00000/mt6360_pmu_dts} { status = "disabled"; };
+&{/i2c5@11F00000/mt6360_pmic_dts} { status = "disabled"; };
+&{/i2c5@11F00000/mt6360_ldo_dts} { status = "disabled"; };
+
+/* The MFD owns the three secondary I2C addresses. */
+&{/i2c5@11F00000/usb_type_c@4e} { status = "disabled"; };
+&{/i2c5@11F00000/subpmic_pmic@1a} { status = "disabled"; };
+&{/i2c5@11F00000/subpmic_ldo@64} { status = "disabled"; };
+
+/* Only SPI6 has clocks and pinctrl wired in this overlay. */
+&{/spi0@1100a000} { status = "disabled"; };
+&{/spi1@11010000} { status = "disabled"; };
+&{/spi2@11012000} { status = "disabled"; };
+&{/spi3@11013000} { status = "disabled"; };
+&{/spi4@11018000} { status = "disabled"; };
+&{/spi5@11019000} { status = "disabled"; };
+&{/spi7@1101e000} { status = "disabled"; };
+
+&{/spi6@1101d000} {
+	clocks = <&topckgen_clk 16>, <&topckgen_clk 216>, <&infracfg_ao_clk 77>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_touch_pins>;
+
+	focaltech@0 {
+		compatible = "focaltech,ft3658u";
+		spi-max-frequency = <5000000>;
+		/* Stock SPI uses one SCK period for setup, hold and idle. */
+		spi-cs-setup-delay-ns = <200>;
+		spi-cs-hold-delay-ns = <200>;
+		spi-cs-inactive-delay-ns = <200>;
+		interrupt-parent = <&pio>;
+		interrupts = <21 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 20 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&ares_touch_vdd>;
+		touchscreen-size-x = <17280>;
+		touchscreen-size-y = <38400>;
+	};
+};
+
+&{/usb0@11201000} {
+	clocks = <&infracfg_ao_clk 37>, <&clk26m>, <&infracfg_ao_clk 59>;
+	clock-names = "sys_ck", "ref_ck", "xhci_ck";
+	phys = <&u2port0 PHY_TYPE_USB2>;
+	vusb33-supply = <&ares_vusb>;
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	mediatek,u3p-dis-msk = <1>;
+
+	xhci0@11200000 {
+		status = "disabled";
+	};
+};
+
+&{/usb-phy0@11e40000} {
+	compatible = "mediatek,mt6893-tphy", "mediatek,generic-tphy-v2";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	usb2-phy0@11e40000 {
+		reg = <0x0 0x11e40000 0x0 0x1000>;
+		clocks = <&clk26m>;
+		clock-names = "ref";
+		mediatek,force-session-valid;
+	};
+
+	usb3-phy0@11e40700 {
+		status = "disabled";
+	};
+};
+
+&{/reserved-memory/mblock-17-pstore} {
+	compatible = "ramoops";
+	/* Match the layout read back by the stock A-slot kernel. */
+	record-size = <0x1000>;
+	console-size = <0x40000>;
+	pmsg-size = <0x10000>;
+	ftrace-size = <0x1000>;
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	display@14001000 {
+		compatible = "xiaomi,ares-lk-display";
+		reg = <0 0x14001000 0 0x1000>, <0 0x1400e000 0 0x1000>,
+		      <0 0x14116000 0 0x1000>, <0 0x14117000 0 0x1000>,
+		      <0 0x14124000 0 0x1000>, <0 0 0 0>;
+		reg-names = "ovl", "dsi", "mmsys", "mutex", "dsc", "framebuffer";
+		interrupt-parent = <&gic>;
+		interrupts = <0 0x106 IRQ_TYPE_LEVEL_HIGH>;
+		vddi-supply = <&ares_panel_vddi>;
+		dvdd-supply = <&panel_dvdd>;
+		vci-supply = <&ares_panel_vci>;
+		status = "disabled";
+	};
+};

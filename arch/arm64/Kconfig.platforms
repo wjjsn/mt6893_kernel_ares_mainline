@@ -196,6 +196,15 @@ config ARCH_MEDIATEK
 	  This enables support for MediaTek MT27xx, MT65xx, MT76xx
 	  & MT81xx ARMv8 SoCs
 
+config MTK_BOARD_ARES
+	bool "Redmi K40 Gaming LK device tree fixups"
+	depends on ARCH_MEDIATEK && OF
+	help
+	  Adapt the firmware device tree for ares bring-up while retaining
+	  the memory layout and initrd information supplied by LK.
+	  This enables board-specific peripherals and persistent logs on
+	  Redmi K40 Gaming.
+
 config ARCH_MESON
 	bool "Amlogic Platforms"
 	help
