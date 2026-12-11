@@ -18,6 +18,14 @@ config COMMON_CLK_MEDIATEK_FHCTL
 	  This driver supports MediaTek frequency hopping and
 	  spread spectrum clocking features.
 
+config COMMON_CLK_MT6893
+	bool "Clock driver for MediaTek MT6893 bring-up"
+	select COMMON_CLK_MEDIATEK
+	select MFD_SYSCON
+	help
+	  Enable the clocks required for UART, USB, UFS, I2C, the PMIC buses and
+	  the Mali GPU on MediaTek MT6893, plus the UFS reset controller.
+
 config COMMON_CLK_MT2701
 	bool "Clock driver for MediaTek MT2701"
 	depends on (ARCH_MEDIATEK && ARM) || COMPILE_TEST
