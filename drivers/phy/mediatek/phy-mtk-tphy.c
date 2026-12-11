@@ -111,11 +111,19 @@
 
 #define U3P_U2PHYDTM1		0x06C
 #define P2C_RG_UART_EN			BIT(16)
+#define P2C_FORCE_VBUSVALID		BIT(13)
+#define P2C_FORCE_SESSEND		BIT(12)
+#define P2C_FORCE_AVALID		BIT(10)
 #define P2C_FORCE_IDDIG		BIT(9)
 #define P2C_RG_VBUSVALID		BIT(5)
 #define P2C_RG_SESSEND			BIT(4)
 #define P2C_RG_AVALID			BIT(2)
 #define P2C_RG_IDDIG			BIT(1)
+#define P2C_FORCE_SESSION		(P2C_FORCE_VBUSVALID | \
+					 P2C_FORCE_SESSEND | P2C_FORCE_AVALID)
+
+#define U3P_MT6893_USB30_PHYA_REG1	0xb04
+#define MT6893_RG_SSUSB_VUSB09_ON	BIT(29)
 
 #define U3P_U2PHYBC12C		0x080
 #define P2C_RG_CHGDT_EN		BIT(0)
@@ -312,6 +320,7 @@ struct u3phy_banks {
 struct mtk_phy_instance {
 	struct phy *phy;
 	void __iomem *port_base;
+	bool force_session_valid;
 	union {
 		struct u2phy_banks u2_banks;
 		struct u3phy_banks u3_banks;
@@ -871,12 +880,19 @@ static void u2_phy_instance_power_on(struct mtk_tphy *tphy,
 	void __iomem *com = u2_banks->com;
 	u32 index = instance->index;
 
+	if (instance->force_session_valid)
+		mtk_phy_set_bits(instance->port_base + U3P_MT6893_USB30_PHYA_REG1,
+				 MT6893_RG_SSUSB_VUSB09_ON);
+
 	/* OTG Enable */
 	mtk_phy_set_bits(com + U3P_USBPHYACR6, PA6_RG_U2_OTG_VBUSCMP_EN);
 
 	mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_RG_VBUSVALID | P2C_RG_AVALID);
 
 	mtk_phy_clear_bits(com + U3P_U2PHYDTM1, P2C_RG_SESSEND);
+
+	if (instance->force_session_valid)
+		mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_FORCE_SESSION);
 
 	if (tphy->pdata->avoid_rx_sen_degradation && index) {
 		mtk_phy_set_bits(com + U3D_U2PHYDCR0, P2C_RG_SIF_U2PLL_FORCE_ON);
@@ -893,6 +909,9 @@ static void u2_phy_instance_power_off(struct mtk_tphy *tphy,
 	void __iomem *com = u2_banks->com;
 	u32 index = instance->index;
 
+	if (instance->force_session_valid)
+		mtk_phy_clear_bits(com + U3P_U2PHYDTM1, P2C_FORCE_SESSION);
+
 	/* OTG Disable */
 	mtk_phy_clear_bits(com + U3P_USBPHYACR6, PA6_RG_U2_OTG_VBUSCMP_EN);
 
@@ -905,6 +924,10 @@ static void u2_phy_instance_power_off(struct mtk_tphy *tphy,
 
 		mtk_phy_clear_bits(com + U3D_U2PHYDCR0, P2C_RG_SIF_U2PLL_FORCE_ON);
 	}
+
+	if (instance->force_session_valid)
+		mtk_phy_clear_bits(instance->port_base + U3P_MT6893_USB30_PHYA_REG1,
+				   MT6893_RG_SSUSB_VUSB09_ON);
 
 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, index);
 }
@@ -1581,8 +1604,7 @@ static int mtk_tphy_probe(struct platform_device *pdev)
 	if (!tphy->pdata)
 		return -EINVAL;
 
-	tphy->nphys = of_get_child_count(np);
-	tphy->phys = devm_kzalloc_objs(dev, *tphy->phys, tphy->nphys);
+	tphy->phys = devm_kzalloc_objs(dev, *tphy->phys, of_get_available_child_count(np));
 	if (!tphy->phys)
 		return -ENOMEM;
 
@@ -1617,11 +1639,17 @@ static int mtk_tphy_probe(struct platform_device *pdev)
 		struct phy *phy;
 		int retval;
 
+		/* Keep the physical port index when an earlier port is disabled. */
+		if (!of_device_is_available(child_np)) {
+			port++;
+			continue;
+		}
+
 		instance = devm_kzalloc_obj(dev, *instance);
 		if (!instance)
 			return -ENOMEM;
 
-		tphy->phys[port] = instance;
+		tphy->phys[tphy->nphys++] = instance;
 
 		phy = devm_phy_create(dev, child_np, &mtk_tphy_ops);
 		if (IS_ERR(phy)) {
@@ -1640,6 +1668,13 @@ static int mtk_tphy_probe(struct platform_device *pdev)
 		instance->port_base = devm_ioremap_resource(subdev, &res);
 		if (IS_ERR(instance->port_base))
 			return PTR_ERR(instance->port_base);
+		if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-tphy") &&
+		    of_property_read_bool(child_np, "mediatek,force-session-valid")) {
+			if (resource_size(&res) < U3P_MT6893_USB30_PHYA_REG1 + sizeof(u32))
+				return dev_err_probe(subdev, -EINVAL,
+					     "USB PHY register range is too small\n");
+			instance->force_session_valid = true;
+		}
 
 		instance->phy = phy;
 		instance->index = port;
