@@ -82,6 +82,7 @@ struct mt6397_rtc {
 	struct regmap           *regmap;
 	int                     irq;
 	u32                     addr_base;
+	int                     year_offset;
 	const struct mtk_rtc_data *data;
 };
 
