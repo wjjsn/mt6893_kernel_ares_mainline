@@ -21,6 +21,16 @@ config DRM_MEDIATEK
 	  This driver provides kernel mode setting and
 	  buffer management to userspace.
 
+config DRM_MEDIATEK_ARES
+	bool "MT6893 Redmi K40 Gaming command-mode display"
+	depends on DRM=y && MTK_BOARD_ARES && DMA_CMA
+	select DRM_CLIENT_SELECTION
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
+	help
+	  Drive atomic scanout and configure the DSC encoder on the Redmi K40
+	  Gaming display, using the bootloader-initialized panel and PHY.
+
 config DRM_MEDIATEK_DP
 	tristate "DRM DPTX Support for MediaTek SoCs"
 	depends on DRM_MEDIATEK
