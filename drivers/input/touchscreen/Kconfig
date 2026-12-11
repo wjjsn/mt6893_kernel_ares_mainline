@@ -319,6 +319,18 @@ config TOUCHSCREEN_DYNAPRO
 	  To compile this driver as a module, choose M here: the
 	  module will be called dynapro.
 
+config TOUCHSCREEN_FOCALTECH_FT3658
+	tristate "FocalTech FT3658U SPI touchscreen"
+	depends on SPI && GPIOLIB
+	select CRC_CCITT
+	help
+	  Enable the FocalTech FT3658U SPI touchscreen used on the Xiaomi
+	  Redmi K40 Gaming. The driver reports multitouch input from the
+	  controller's existing firmware.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called focaltech-ft3658.
+
 config TOUCHSCREEN_HAMPSHIRE
 	tristate "Hampshire serial touchscreen"
 	select SERIO
