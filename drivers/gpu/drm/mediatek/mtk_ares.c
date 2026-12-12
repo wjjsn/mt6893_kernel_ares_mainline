@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* MT6893 command-mode KMS handoff for the Redmi K40 Gaming. */
 
+#include <linux/backlight.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -43,6 +44,8 @@
 #define DSI_SIZE_CON		0x038
 #define DSI_CMDQ_SIZE		0x060
 #define DSI_CMDQ0		0x200
+#define DSI_CMDQ1		0x204
+#define DSI_CMDQ_LONG_PACKET	BIT(1)
 #define DSI_CMD_DONE		BIT(1)
 #define DSI_TE_READY		BIT(2)
 #define DSI_FRAME_DONE		BIT(4)
@@ -90,6 +93,7 @@
 #define ARES_LK_PITCH		4352
 #define ARES_POLL_US		100
 #define ARES_TIMEOUT_US		40000
+#define ARES_MAX_BRIGHTNESS	2047
 
 struct mtk_ares {
 	struct drm_device drm;
@@ -105,6 +109,8 @@ struct mtk_ares {
 	struct drm_framebuffer *scanout;
 	wait_queue_head_t te_wait;
 	atomic_t te_count;
+	struct mutex dsi_lock;
+	int brightness;
 	bool panel_blanked;
 };
 
@@ -254,13 +260,53 @@ static void mtk_ares_disable_vblank(struct drm_simple_display_pipe *pipe)
 	writel(0, ares->dsi + DSI_INTEN);
 }
 
-static void mtk_ares_dsi_start(struct mtk_ares *ares, u32 instruction)
+static void mtk_ares_dsi_start(struct mtk_ares *ares, u32 instruction, u32 words)
 {
 	writel(instruction, ares->dsi + DSI_CMDQ0);
-	writel(1, ares->dsi + DSI_CMDQ_SIZE);
+	writel(words, ares->dsi + DSI_CMDQ_SIZE);
 	writel(0, ares->dsi + DSI_START);
 	writel(1, ares->dsi + DSI_START);
 }
+
+static int mtk_ares_write_brightness(struct mtk_ares *ares, unsigned int level)
+{
+	u32 status;
+	int ret;
+
+	ret = readl_poll_timeout(ares->dsi + DSI_INTSTA, status,
+				 !(status & DSI_BUSY), ARES_POLL_US, ARES_TIMEOUT_US);
+	if (ret)
+		return ret;
+
+	/* The k10_42_02_0a panel takes DCS 0x51 followed by a big-endian level. */
+	writel(MIPI_DCS_SET_DISPLAY_BRIGHTNESS | (level >> 8) << 8 |
+	       (level & 0xff) << 16, ares->dsi + DSI_CMDQ1);
+	writel(~(u32)DSI_CMD_DONE, ares->dsi + DSI_INTSTA);
+	mtk_ares_dsi_start(ares, 3 << 16 | MIPI_DSI_DCS_LONG_WRITE << 8 |
+			   DSI_CMDQ_LONG_PACKET, 2);
+	return readl_poll_timeout(ares->dsi + DSI_INTSTA, status,
+				  (status & DSI_CMD_DONE) && !(status & DSI_BUSY),
+				  ARES_POLL_US, ARES_TIMEOUT_US);
+}
+
+static int mtk_ares_backlight_update(struct backlight_device *backlight)
+{
+	struct mtk_ares *ares = bl_get_data(backlight);
+	int level = backlight_get_brightness(backlight);
+	int ret = 0;
+
+	mutex_lock(&ares->dsi_lock);
+	if (!ares->panel_blanked)
+		ret = mtk_ares_write_brightness(ares, level);
+	if (!ret)
+		ares->brightness = level;
+	mutex_unlock(&ares->dsi_lock);
+	return ret;
+}
+
+static const struct backlight_ops mtk_ares_backlight_ops = {
+	.update_status = mtk_ares_backlight_update,
+};
 
 static void mtk_ares_panel_blank(struct mtk_ares *ares, bool blank)
 {
@@ -277,7 +323,7 @@ static void mtk_ares_panel_blank(struct mtk_ares *ares, bool blank)
 
 	/* Low-power DCS short write (channel 0, no parameter). */
 	writel(~(u32)DSI_CMD_DONE, ares->dsi + DSI_INTSTA);
-	mtk_ares_dsi_start(ares, cmd << 16 | MIPI_DSI_DCS_SHORT_WRITE << 8);
+	mtk_ares_dsi_start(ares, cmd << 16 | MIPI_DSI_DCS_SHORT_WRITE << 8, 1);
 	ret = readl_poll_timeout(ares->dsi + DSI_INTSTA, status,
 				 (status & DSI_CMD_DONE) && !(status & DSI_BUSY),
 				 ARES_POLL_US, ARES_TIMEOUT_US);
@@ -285,6 +331,9 @@ static void mtk_ares_panel_blank(struct mtk_ares *ares, bool blank)
 		goto timeout;
 
 	ares->panel_blanked = blank;
+	if (!blank && ares->brightness >= 0 &&
+	    mtk_ares_write_brightness(ares, ares->brightness))
+		dev_warn_ratelimited(ares->drm.dev, "Could not restore panel brightness\n");
 	dev_dbg(ares->drm.dev, "Panel DCS %#x completed\n", cmd);
 	return;
 
@@ -340,7 +389,7 @@ static void mtk_ares_update(struct drm_simple_display_pipe *pipe,
 	/* Follow the vendor trigger loop: TE, mutex, DCS 0x2c, frame done. */
 	writel(1, ares->mutex + MUTEX_EN);
 	writel(readl(ares->mmsys + MMSYS_TRIGGER) | BIT(0), ares->mmsys + MMSYS_TRIGGER);
-	mtk_ares_dsi_start(ares, DSI_WRITE_MEMORY_START);
+	mtk_ares_dsi_start(ares, DSI_WRITE_MEMORY_START, 1);
 
 	ret = readl_poll_timeout(ares->dsi + DSI_INTSTA, status,
 				 (status & DSI_FRAME_DONE) && !(status & DSI_BUSY),
@@ -408,14 +457,17 @@ static const struct drm_mode_config_funcs mtk_ares_mode_config_funcs = {
 static void mtk_ares_commit_tail(struct drm_atomic_commit *commit)
 {
 	struct drm_device *drm = commit->dev;
+	struct mtk_ares *ares = container_of(drm, struct mtk_ares, drm);
 	struct drm_crtc_state *state;
 	struct drm_crtc *crtc;
 	unsigned long flags;
 	int i;
 
+	mutex_lock(&ares->dsi_lock);
 	drm_atomic_helper_commit_modeset_disables(drm, commit);
 	drm_atomic_helper_commit_modeset_enables(drm, commit);
 	drm_atomic_helper_commit_planes(drm, commit, DRM_PLANE_COMMIT_ACTIVE_ONLY);
+	mutex_unlock(&ares->dsi_lock);
 
 	/* update() waits for the DSI burst to finish before completing the flip. */
 	for_each_new_crtc_in_state(commit, crtc, state, i) {
@@ -493,6 +545,12 @@ static int mtk_ares_probe(struct platform_device *pdev)
 	static const char * const supplies[] = { "vddi", "dvdd", "vci" };
 	static const u32 formats[] = { DRM_FORMAT_XRGB8888 };
 	struct device *dev = &pdev->dev;
+	struct backlight_properties backlight_props = {
+		.type = BACKLIGHT_RAW,
+		.max_brightness = ARES_MAX_BRIGHTNESS,
+		.brightness = 1023,
+	};
+	struct backlight_device *backlight;
 	struct mtk_ares *ares;
 	struct drm_device *drm;
 	int irq, ret;
@@ -539,6 +597,9 @@ static int mtk_ares_probe(struct platform_device *pdev)
 	drm_crtc_vblank_off(&ares->pipe.crtc);
 	init_waitqueue_head(&ares->te_wait);
 	atomic_set(&ares->te_count, 0);
+	mutex_init(&ares->dsi_lock);
+	/* Keep the LK level until userspace sets the first brightness. */
+	ares->brightness = -1;
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
@@ -549,6 +610,10 @@ static int mtk_ares_probe(struct platform_device *pdev)
 	ret = mtk_ares_configure_dsc(ares);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to configure DSC encoder\n");
+	backlight = devm_backlight_device_register(dev, "ares-panel", dev, ares,
+						   &mtk_ares_backlight_ops, &backlight_props);
+	if (IS_ERR(backlight))
+		return dev_err_probe(dev, PTR_ERR(backlight), "Failed to register panel brightness\n");
 	platform_set_drvdata(pdev, drm);
 	ret = drm_dev_register(drm, 0);
 	if (ret)
