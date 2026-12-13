@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+export LC_ALL=C
+
+case ${1:-} in
+    ''|--mount-only) ;;
+    *) echo "Usage: $0 [--mount-only]" >&2; exit 2 ;;
+esac
+
+mount_dir=/mnt/idroid
+device=
+for uevent in /sys/class/block/*/uevent; do
+    if grep -qx 'PARTNAME=ares-idroid' "$uevent"; then
+        if [ -n "$device" ]; then
+            echo 'More than one ares-idroid partition found.' >&2
+            exit 1
+        fi
+        device=/dev/$(basename "$(dirname "$uevent")")
+    fi
+done
+if [ ! -b "$device" ]; then
+    echo 'The ares-idroid UFS partition was not found.' >&2
+    exit 1
+fi
+
+mkdir -p "$mount_dir"
+if ! awk -v path="$mount_dir" '$2 == path { found = 1 } END { exit !found }' /proc/mounts; then
+    mount -t ext4 "$device" "$mount_dir"
+fi
+if ! awk -v dev="$device" -v path="$mount_dir" \
+    '$1 == dev && $2 == path && $3 == "ext4" && $4 ~ /^rw(,|$)/ { found = 1 }
+     END { exit !found }' /proc/mounts; then
+    echo "$mount_dir is not mounted read/write from $device as ext4." >&2
+    exit 1
+fi
+df -h "$mount_dir"
+if [ "${1:-}" != --mount-only ]; then
+    cd "$mount_dir/guest"
+    test -x ares-idroid-start
+    mkdir -p /run/idroid-boot
+    if ! mkdir /run/idroid-boot/started; then
+        echo 'iDroid has already been started in this Linux boot.' >&2
+        exit 1
+    fi
+    setsid ./ares-idroid-start </dev/null >/run/idroid-boot/start.log 2>&1 &
+    echo 'iDroid boot started; logs: /run/idroid-boot/'
+fi

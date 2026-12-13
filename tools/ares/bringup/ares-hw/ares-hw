@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+export PATH=/bin
+dir=/opt/ares
+params=/sys/module/ares_conninfra/parameters
+load() {
+    [ -d "/sys/module/$1" ] || insmod "$dir/$1.ko"
+}
+snapshot() {
+    cat /proc/uptime /proc/modules
+    grep -iE 'ares|btif|gps|nfc|cs35|wlan|scp|cam|afe' /proc/interrupts || :
+    for f in "$params"/users "$params"/fault /sys/bus/platform/devices/fingerprint/irq_count \
+        /sys/class/i2c-adapter/*/name /sys/bus/iio/devices/*/name /sys/class/video4linux/*/name \
+        /sys/class/rfkill/*/name /sys/class/rfkill/*/state /proc/asound/cards /proc/asound/pcm; do
+        if [ -r "$f" ]; then echo "$f"; cat "$f"; fi
+    done
+    ls -l /sys/class/bluetooth /sys/class/nfc /sys/class/net /sys/fs/pstore 2>/dev/null || :
+    dmesg | grep -iE 'ares-conn|ares-wifi|btmtk|btif|gps|gdl|nfc|ares-fp|cs35|scp|cam|afe|vcn|defer' | tail -100
+}
+case ${1:-status} in
+    status) snapshot;;
+    save)
+        mountpoint -q /mnt/idroid || { echo 'mount UFS with /opt/idroid/ares-idroid-local --mount-only first'; exit 1; }
+        p=/mnt/idroid/ares-logs/$(cat /proc/sys/kernel/random/boot_id)
+        mkdir -p "$p"
+        snapshot >>"$p/status"
+        dmesg >"$p/dmesg"
+        cat /proc/interrupts >"$p/interrupts"
+        for f in /sys/fs/pstore/* /tmp/gpsdl*.bin; do if [ -f "$f" ]; then cp "$f" "$p/"; fi; done
+        sync
+        echo "$p";;
+    fp)
+        load ares_fp
+        f=/sys/bus/platform/devices/fingerprint/irq_count
+        if [ ! -r "$f" ]; then echo fingerprint >/sys/bus/platform/drivers/ares-fp/bind; fi
+        [ -r "$f" ] || exit 1
+        sleep 1
+        before=$(cat "$f")
+        echo "IRQ=$before; touch sensor within 10s"
+        sleep 10
+        after=$(cat "$f")
+        echo "IRQ=$after"
+        [ "$after" != "$before" ];;
+    fp-off) echo fingerprint >/sys/bus/platform/drivers/ares-fp/unbind;;
+    camera) "$dir/camera-id" "${2:-}";;
+    audio)
+        for id in 7-0040 7-0042; do
+            dev=/sys/bus/i2c/devices/$id
+            echo "$id: $(cat "$dev/name")"
+            readlink "$dev/driver" || { echo "$id unbound"; exit 1; }
+        done
+        cat /proc/asound/cards /proc/asound/pcm
+        if [ -n "${2:-}" ]; then timeout -k 2 5 "$dir/pcm-test" "$2"; fi;;
+    scp)
+        load ares_scp
+        for i in 1 2 3 4 5; do cat /sys/module/ares_scp/parameters/sample; sleep 1; done;;
+    nfc) load ares_nfc; "$dir/nfc-poll";;
+    conn|wifi)
+        load ares_conninfra
+        if [ "$1" = conn ]; then echo 1 >"$params/check"; else echo 1 >"$params/wifi_check"; fi
+        echo "$1 preflight complete";;
+    gps|l1|l5)
+        load ares_conninfra
+        load gps_drv
+        ls -l /dev/gpsdl0 /dev/gpsdl1
+        [ -L /sys/bus/platform/devices/18c00000.gps/driver ] || exit 1
+        [ "$1" != gps ] || exit 0
+        n=0; [ "$1" = l1 ] || n=1
+        f=/tmp/gpsdl$n.bin
+        rm -f "$f"
+        timeout -k 3 15 dd if=/dev/gpsdl$n of="$f" bs=512 count=1
+        [ -s "$f" ] && hexdump -C "$f" || exit 1;;
+    bt)
+        load ares_conninfra
+        load btif
+        [ -L /sys/bus/platform/devices/1100c000.btif/driver ] || exit 1
+        load bt_drv
+        sleep 2
+        timeout -k 3 30 "$dir/hci" up;;
+    bt-off) "$dir/hci" down;;
+    *) echo 'ares-hw status|save|fp|fp-off|nfc|conn|wifi|gps|l1|l5|bt|bt-off|scp|camera SENSOR|audio [PCM]'; exit 2;;
+esac

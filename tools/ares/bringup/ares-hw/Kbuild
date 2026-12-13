@@ -1,0 +1,1 @@
+obj-m += ares_nfc.o ares_fp.o ares_scp.o

@@ -1,0 +1,1476 @@
+diff --git a/app/src/dev/idroid/panel/PanelLink.java b/app/src/dev/idroid/panel/PanelLink.java
+index 0dadd90..616812d 100644
+--- a/app/src/dev/idroid/panel/PanelLink.java
++++ b/app/src/dev/idroid/panel/PanelLink.java
+@@ -21,6 +21,7 @@ final class PanelLink {
+     static final int PORT = 27042;
+     private static final int FRAME = 0x42464449;  // 'IDFB'
+     static final int POWER = 0x57504449;  // 'IDPW': also the first thing a server sends
++    private static final int BRIGHTNESS = 0x52424449;  // 'IDBR'
+     private static final int TOUCH = 0x43544449;  // 'IDTC'
+     private static final int KEY = 0x594B4449;    // 'IDKY'
+     private static final int WHEEL = 0x52434449;  // 'IDCR'
+@@ -185,6 +186,9 @@ final class PanelLink {
+                         listener.onPower(a != 0);
+                     } else if (magic == SENSOR_RATE) {
+                         sensors.rate(a, b);
++                    } else if (magic == BRIGHTNESS) {
++                        // The Android window leaves physical screen brightness to Android.
++                        continue;
+                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
+                         int size = a * b * 4;
+                         if (pixels == null || pixels.capacity() != size) pixels = ByteBuffer.allocate(size);
+diff --git a/gpu/README.md b/gpu/README.md
+index 017a052..90d1bc4 100644
+--- a/gpu/README.md
++++ b/gpu/README.md
+@@ -136,6 +136,14 @@ the GPU for `cameracaptured`, SwiftUI's RenderBox on the GPU.
+ 
+ ## Tests
+ 
++On Linux, `scripts/build-gpu.sh linux-host` builds a native host and its Vulkan library
++into `build/gpu/linux-host`. This target requires the Rust toolchain pinned by reims-vgpu,
++SDL3's build dependencies and a Vulkan loader with a suitable driver. Run
++`build/gpu/linux-host/gpu-host -v /path/to/gpu.sock` and pass the same path to ikernel's
++`--gpu` on that Linux system. The guest still needs the matching iOS Metal bundle. This
++host uses ikernel's existing panel path for presentation; Android's display relay and
++`--driver` are unavailable on Linux.
++
+ ```sh
+ scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur, metalfetch
+ scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index 0b4228e..5d5bc54 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -87,8 +87,10 @@
+ 
+ #include "gpu_link.h"
+ 
++#ifdef __ANDROID__
+ #include "display_out.hpp"
+ #include "frame_hint.hpp"
++#endif
+ 
+ // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
+ // library or the driver. Each thread writes its own, one at a time.
+@@ -324,8 +326,12 @@ struct Client {
+ 
+ class Host {
+  public:
++#ifdef __ANDROID__
+   bool start(DisplayOut* display, uint64_t surface_ram_bytes) {
+     display_out_ = display;
++#else
++  bool start(uint64_t surface_ram_bytes) {
++#endif
+     RvgMemoryRange ram_range = {};
+     RvgMemoryMap ram_map = {&ram_range, 1};
+     if (surface_ram_bytes) {
+@@ -355,6 +361,7 @@ class Host {
+     config.struct_size = sizeof config;
+     config.callbacks = &cb;
+     config.guest_arch = RVG_GUEST_ARCH_ARM64;
++#ifdef __ANDROID__
+     // The display's window, the image reader's: the library draws what is presented into it.
+     RvgWindowConfig window = {};
+     window.struct_size = sizeof window;
+@@ -364,6 +371,7 @@ class Host {
+       rvg_android_set_native_window(display->window());
+       config.window = &window;
+     }
++#endif
+     if (ram_size_) config.memory_map = &ram_map;
+     RvgStatus status = rvg_graphics_device_create(&config, &device_);
+     if (status != RVG_OK || !device_) {
+@@ -2717,6 +2725,7 @@ class Host {
+   // took from there to the window's picture to the frame hint (frame_hint.hpp).
+   int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns) {
+     *copied = 0;
++#ifdef __ANDROID__
+     if (!display_out_) return kIOReturnUnsupported;
+     if (surface == 0 || !display_out_->showing()) {
+       present_none(surface == 0 ? nullptr : "the app shows nothing");
+@@ -2743,6 +2752,12 @@ class Host {
+       if (now > since_ns) frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
+     }
+     return kIOReturnSuccess;
++#else
++    (void)surface;
++    (void)since_ns;
++    (void)period_ns;
++    return kIOReturnUnsupported;
++#endif
+   }
+ 
+   // The display shows no surface, where it showed one. `why` for the log, null for none.
+@@ -2902,11 +2917,13 @@ class Host {
+   uint64_t surface_locks_ = 0, surface_downloads_ = 0;
+   uint32_t surfaces_refused_ = 0, surface_downloads_refused_ = 0, surface_waits_out_ = 0;
+ 
++#ifdef __ANDROID__
+   DisplayOut* display_out_ = nullptr;  // --display: where presented surfaces go
+-  static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
+   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
+   std::atomic<uint64_t> presents_not_drawn_{0};
+   FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
++#endif
++  static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
+   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
+   std::condition_variable copy_changed_;
+   std::map<uint64_t, bool> copies_;  // one entry per caller waiting for its own draw
+@@ -3057,6 +3074,12 @@ int main(int argc, char** argv) {
+             "                   command that runs the display link's relay as the app's user\n");
+     return 2;
+   }
++#ifndef __ANDROID__
++  if (relay || driver) {
++    fprintf(stderr, "gpu-host: --display and --driver are only available on Android\n");
++    return 2;
++  }
++#endif
+   const char* path = argv[arg];
+   if (driver && !use_driver(driver)) return 1;
+   signal(SIGPIPE, SIG_IGN);
+@@ -3088,9 +3111,13 @@ int main(int argc, char** argv) {
+   pthread_sigmask(SIG_BLOCK, &dump_set, nullptr);
+   threads::install();
+   static Host host;
++#ifdef __ANDROID__
+   static DisplayOut display(say);
+   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
+   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
++#else
++  if (!host.start(surface_ram_mib << 20)) return 1;
++#endif
+   started.store(true);
+   std::thread([dump_set] {
+     for (int sig;;)
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+index e466ecc..a19dede 100644
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -737,8 +737,8 @@ int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_
+ }
+ }  // namespace
+ 
+-bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
+-  return display_call(gpulink::kEventWait, {name, value, timeout_ms}) == 0;
++int32_t event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms, uint64_t* reached) {
++  return display_call(gpulink::kEventWait, {name, value, timeout_ms}, reached);
+ }
+ 
+ void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+index 48afa94..775f110 100644
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -74,10 +74,9 @@ int32_t event_method(uint64_t name, uint32_t selector, const std::vector<uint64_
+ // it at this or another process's next call.
+ void event_port_gone(uint64_t name);
+ 
+-// The display's part in a swap (kernel/iokit.cpp), on the thread that shows swaps. Waits
+-// until the event of port `name` is at least `value`: false where it is not after
+-// `timeout_ms`.
+-bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
++// The display's part in a swap (kernel/iokit.cpp), on the thread that shows swaps. Returns
++// an IOReturn and reports the last value from the host when it answers a wait.
++int32_t event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms, uint64_t* reached);
+ // Sets the event of port `name` to `value`.
+ void event_signal(uint64_t name, uint64_t value);
+ // Shows surface `surface` on the display from the GPU's own picture of it (the host's display
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index 01ff5e1..dfabf5e 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -33,6 +33,7 @@
+ #include <arm_neon.h>
+ #endif
+ #include <ctime>
++#include <new>
+ #include <vector>
+ 
+ #include "battery.h"
+@@ -57,14 +58,20 @@ constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
+ constexpr uint32_t kSensorRateMagic = 0x52534449;  // 'IDSR'
+ constexpr uint32_t kSensorMagic = 0x4e534449;      // 'IDSN'
+ constexpr uint32_t kDeviceMotionMagic = 0x4d444449;  // 'IDDM'
++constexpr uint32_t kBrightnessMagic = 0x52424449;  // 'IDBR'
+ 
+ pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+-pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
++struct PanelState {
++  std::atomic<uint32_t> sequence{0};
++  std::atomic<uint32_t> brightness{0x10000};
++  std::atomic<bool> powered{true};  // as iBoot leaves the panel
++};
++PanelState* g_panel;
++constexpr uint32_t kBacklightOwner = 1u << 31;
+ uint32_t g_changes = 0;  // changed() calls (under g_lock)
+ uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (under g_lock)
+ std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
+ std::atomic<void (*)()> g_scanout_unlock{nullptr};
+-bool g_power = true;
+ uint32_t g_sensor_us[kSensors + 1] = {};  // by Sensor: how often iOS wants its samples, 0 none (under g_lock)
+ // A client of the panel link: the app that shows the panel, a tool beside it (tools/panel.py).
+ struct PanelClient {
+@@ -146,6 +153,13 @@ void* touch_main(void* arg) {
+       in.kind = Input::kKey;
+       in.a = w[0] << 16 | (w[1] & 0xffff);
+       in.b = w[2];
++      if (w[3]) {
++        timespec ts{};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + ts.tv_nsec;
++        const uint32_t age = static_cast<uint32_t>(now) - w[3];
++        if (age <= now) in.time_ns = now - age;
++      }
+     } else if (magic == kWheelMagic) {
+       in.kind = Input::kWheel;
+       memcpy(&in.y, &w[0], 4);
+@@ -165,8 +179,8 @@ void* touch_main(void* arg) {
+   if (InputSink sink = g_sink.load()) sink(ended);
+   pthread_mutex_lock(&g_lock);
+   client->gone = true;
+-  pthread_cond_broadcast(&g_cond);
+   pthread_mutex_unlock(&g_lock);
++  shm::wake_all(&g_panel->sequence);
+   return nullptr;
+ }
+ 
+@@ -268,19 +282,31 @@ void* serve_client(void* arg) {
+       if (sent_sensor_us[s] != g_sensor_us[s]) return s;
+     return 0;
+   };
++  int64_t sent_brightness = -1;
+   while (true) {
+     uint32_t hdr[4] = {};
+     pthread_mutex_lock(&g_lock);
+-    while (!client.gone && g_changes == seen && sent_power == g_power && !sensor_changed())
+-      pthread_cond_wait(&g_cond, &g_lock);
++    const uint32_t sequence = g_panel->sequence.load(std::memory_order_acquire);
++    const uint32_t level = brightness_level();
++    const bool on = powered();
++    if (!client.gone && g_changes == seen && sent_power == on && sent_brightness == level && !sensor_changed()) {
++      pthread_mutex_unlock(&g_lock);
++      shm::wait(&g_panel->sequence, sequence, -1);
++      continue;
++    }
+     bool gone = client.gone;
+-    bool power_changed = !gone && sent_power != g_power;
+-    const int sensor = gone || power_changed ? 0 : sensor_changed();
++    bool power_changed = !gone && sent_power != on;
++    bool brightness_changed = !gone && sent_brightness != level;
++    const int sensor = gone || power_changed || brightness_changed ? 0 : sensor_changed();
+     if (power_changed) {
+-      sent_power = g_power;
++      sent_power = on;
+       hdr[0] = kPowerMagic;
+-      hdr[1] = g_power;
++      hdr[1] = on;
+       hdr[2] = static_cast<uint32_t>(g_refresh_hz);
++    } else if (brightness_changed) {
++      sent_brightness = level;
++      hdr[0] = kBrightnessMagic;
++      hdr[1] = level;
+     } else if (sensor) {
+       sent_sensor_us[sensor] = g_sensor_us[sensor];
+       hdr[0] = kSensorRateMagic;
+@@ -289,7 +315,7 @@ void* serve_client(void* arg) {
+     }
+     pthread_mutex_unlock(&g_lock);
+     if (gone) break;
+-    if (power_changed || sensor) {
++    if (power_changed || brightness_changed || sensor) {
+       if (!write_all(fd, hdr, sizeof hdr)) break;
+       continue;
+     }
+@@ -907,6 +933,10 @@ int volume_open(bool cloexec) {
+   return pair[1];
+ }
+ 
++void init() {
++  g_panel = new (shm::alloc(sizeof(PanelState))) PanelState();
++}
++
+ void start() {
+   if (g_port <= 0 || g_started.exchange(true)) return;
+   pthread_t t;
+@@ -1159,17 +1189,33 @@ void torch_after_fork(bool child) {
+ 
+ void set_input_sink(InputSink sink) { g_sink.store(sink); }
+ 
++uint32_t brightness_level() {
++  return g_panel->brightness.load(std::memory_order_acquire) & ~kBacklightOwner;
++}
++
++void brightness(uint32_t level, bool from_backlight) {
++  if (level > 0x10000) level = 0x10000;
++  if (from_backlight) {
++    if (g_panel->brightness.exchange(level | kBacklightOwner) == (level | kBacklightOwner)) return;
++  } else {
++    uint32_t old = g_panel->brightness.load();
++    do {
++      if ((old & kBacklightOwner) || old == level) return;
++    } while (!g_panel->brightness.compare_exchange_weak(old, level));
++  }
++  shm::wake_all(&g_panel->sequence);
++}
++
++bool powered() { return g_panel->powered.load(std::memory_order_acquire); }
++
+ void power(bool on) {
+-  pthread_mutex_lock(&g_lock);
+-  g_power = on;
+-  pthread_cond_broadcast(&g_cond);
+-  pthread_mutex_unlock(&g_lock);
++  if (g_panel->powered.exchange(on) != on) shm::wake_all(&g_panel->sequence);
+ }
+ 
+ void sensor_interval(Sensor sensor, uint32_t us) {
+   pthread_mutex_lock(&g_lock);
+   g_sensor_us[sensor] = us;
+-  pthread_cond_broadcast(&g_cond);
++  shm::wake_all(&g_panel->sequence);
+   pthread_mutex_unlock(&g_lock);
+ }
+ 
+@@ -1184,8 +1230,8 @@ void changed(bool shown_by_host) {
+   pthread_mutex_lock(&g_lock);
+   ++g_changes;
+   if (shown_by_host) ++g_host_changes;
+-  pthread_cond_broadcast(&g_cond);
+   pthread_mutex_unlock(&g_lock);
++  shm::wake_all(&g_panel->sequence);
+ }
+ 
+ }  // namespace idroid::hostlink
+diff --git a/kernel/hostlink.h b/kernel/hostlink.h
+index dcb0ced..e9dd049 100644
+--- a/kernel/hostlink.h
++++ b/kernel/hostlink.h
+@@ -11,6 +11,7 @@
+ //   the panel's power: u32 'IDPW', u32 on, u32 refresh rate, u32 0 (off: the screen is dark
+ //     whatever the last frame was; the rate, in Hz, is how often iOS draws at most, which
+ //     is what the client's screen should refresh at: 0 from a server that does not say);
++//   backlight: u32 'IDBR', u32 level (16.16 fraction of full), two zero words.
+ //   a motion sensor's rate: u32 'IDSR', u32 sensor (1 accelerometer, 2 gyro, 3 magnetometer,
+ //     4 device motion, 5 orientation), u32 microseconds between the samples iOS wants of it,
+ //     0: none (sensor off), u32 0. Sent when it changes and, for the sensors that are on, to
+@@ -23,7 +24,8 @@
+ //     events are stamped with), u64 0. A screen gives a frame's samples all at once:
+ //     without their times iOS sees them bunched, and a finger's speed is taken from the
+ //     times. 0, and a client that never says: each happened when it arrived;
+-//   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0;
++//   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 low bits of
++//     CLOCK_MONOTONIC nanoseconds (0: arrival time; only for clients sharing the clock);
+ //   a wheel's turn: u32 'IDCR', f32 how far (a watch's Digital Crown: positive scrolls
+ //     down, in the units of a scroll event, about a point each), then zeros;
+ //   a motion sensor's sample: u32 'IDSN', u32 sensor (as 'IDSR'), f32 x, f32 y, f32 z, in
+@@ -88,10 +90,12 @@ struct Input {
+   uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down; sensor: Sensor
+   float x, y, z;  // touch: x, y; wheel: y, how far; sensor: x, y, z
+   float motion[10];  // device motion: attitude x, y, z, w, rotation rate, user acceleration
+-  uint64_t time_ns;  // touch, sensor, device motion: when, on the host's monotonic clock (0: now)
++  uint64_t time_ns;  // touch, button, sensor, device motion: when, on the host's monotonic clock (0: now)
+ };
+ using InputSink = void (*)(const Input&);
+ 
++// Initializes the panel's cross-process state before the first guest process forks.
++void init();
+ // Starts serving (once per process). Input goes to the sink, on the link's thread.
+ void start();
+ void set_input_sink(InputSink sink);
+@@ -133,6 +137,7 @@ struct TorchSession {
+ 
+ // The panel is switched on or off (it starts on).
+ void power(bool on);
++bool powered();
+ 
+ // How often iOS wants a motion sensor's samples (microseconds between them, 0: none).
+ void sensor_interval(Sensor sensor, uint32_t us);
+@@ -153,6 +158,13 @@ void set_scanout(bool (*lock)(Picture*), void (*unlock)());
+ // that takes those too reads it.
+ void changed(bool shown_by_host = false);
+ 
++// The panel's brightness, 16.16 (0: dark, 0x10000: full), as iOS set it: the client that can
++// dim the display takes it (u32 'IDBR', u32 level, u32 0, u32 0). The one a client gets when
++// it connects is the last level, so a client that comes back is not left at the old one.
++uint32_t brightness_level();
++// After the backlight service sets a level, framebuffer setup no longer overrides it.
++void brightness(uint32_t level, bool from_backlight = false);
++
+ // Opens the speaker (kAudioDevice in devfs): the descriptor the guest writes to, with
+ // O_CLOEXEC if asked. Writes never wait. -1 with errno on failure.
+ inline constexpr char kAudioDevice[] = "/dev/idroid-audio";
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index 31a7c86..03d3980 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -6,14 +6,16 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
+-#include <ctime>
++#include <sys/uio.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <cerrno>
+ #include <chrono>
+ #include <cmath>
+ #include <condition_variable>
++#include <ctime>
+ #include <cstdio>
+ #include <cstring>
+ #include <deque>
+@@ -33,19 +35,10 @@
+ #include "path.h"
+ #include "shm.h"
+ #include "signals.h"
+-#include "shm.h"
+ #include "vm.h"
+ 
+ namespace idroid::iokit {
+-namespace {
+-std::atomic<bool>* g_panel_on;
+-}
+-
+-void init_panel_power() {
+-  // As iBoot leaves the display. All IOMobileFramebuffer clients see the same panel.
+-  g_panel_on = new (shm::alloc(sizeof(*g_panel_on))) std::atomic<bool>(true);
+-}
+-
++uint32_t g_swap_wait_ms = 1000;
+ namespace {
+ 
+ // Whether this process has met `key` before: for a diagnostic that says the same thing each
+@@ -93,6 +86,11 @@ struct Value {
+   std::vector<std::pair<std::string, Value>> dict;
+   std::vector<Value> arr;
+ 
++  Value* get(const char* key) {
++    for (auto& kv : dict)
++      if (kv.first == key) return &kv.second;
++    return nullptr;
++  }
+   const Value* get(const char* key) const {
+     for (const auto& kv : dict)
+       if (kv.first == key) return &kv.second;
+@@ -166,7 +164,8 @@ bool equal(const Value& a, const Value& b) {
+ // OSSerializeBinary.
+ class BinParser {
+  public:
+-  BinParser(const uint8_t* p, size_t n) : p_(p), n_(n) {}
++  BinParser(const uint8_t* p, size_t n, bool property_request = false)
++      : p_(p), n_(n), property_request_(property_request) {}
+   bool parse(Value* out) {
+     if (n_ < 4 || (p_[0] != 0xd3 && p_[0] != 0xd4)) return false;
+     pos_ = 4;
+@@ -181,7 +180,8 @@ class BinParser {
+     pos_ += 4;
+     return true;
+   }
+-  bool one(Value* v, bool* end) {
++  bool one(Value* v, bool* end, unsigned depth = 0) {
++    if (property_request_ && depth > 32) return false;
+     uint32_t key;
+     if (!word(&key)) return false;
+     uint32_t type = key & 0x7F000000u, len = key & 0x00FFFFFFu;
+@@ -197,15 +197,15 @@ class BinParser {
+           if (v->t == Value::kDict) {
+             Value k;
+             bool ke;
+-            if (!one(&k, &ke)) return false;
++            if (!one(&k, &ke, depth + 1)) return false;
+             Value val;
+-            if (!one(&val, &e)) return false;
++            if (!one(&val, &e, depth + 1)) return false;
+             std::string ks = k.s;
+             if (k.t == Value::kString && !ks.empty() && ks.back() == 0) ks.pop_back();
+             v->dict.emplace_back(ks, std::move(val));
+           } else {
+             Value val;
+-            if (!one(&val, &e)) return false;
++            if (!one(&val, &e, depth + 1)) return false;
+             v->arr.push_back(std::move(val));
+           }
+         }
+@@ -237,6 +237,9 @@ class BinParser {
+         break;
+       case 0x0C000000:  // reference to an earlier object
+         if (len >= my_index) return false;
++        // A property write only needs scalar references. Do not expand recursively
++        // referenced collections from a guest request into copies of the same tree.
++        if (property_request_ && (!objs_[len].dict.empty() || !objs_[len].arr.empty())) return false;
+         *v = objs_[len];
+         objs_.pop_back();
+         return true;
+@@ -248,6 +251,7 @@ class BinParser {
+   }
+   const uint8_t* p_;
+   size_t n_, pos_ = 0;
++  bool property_request_;
+   std::vector<Value> objs_;
+ };
+ 
+@@ -729,10 +733,26 @@ void read_battery(Value& props) {
+ 
+ const Value& node_properties(int node, Value& snapshot) {
+   const Value& props = g_nodes[node].props;
+-  if (node != g_battery) return props;
+-  snapshot = props;
+-  read_battery(snapshot);
+-  return snapshot;
++  if (node == g_battery) {
++    snapshot = props;
++    read_battery(snapshot);
++    return snapshot;
++  }
++  if (g_nodes[node].cls == "AppleARMBacklight") {
++    snapshot = props;
++    if (auto* display = snapshot.get("IODisplayParameters")) {
++      const uint32_t level = hostlink::brightness_level();
++      for (const char* name : {"brightness", "BrightnessMilliNits"}) {
++        auto* parameter = display->get(name);
++        if (!parameter) continue;
++        const auto* maximum = parameter->get("max");
++        auto* current = parameter->get("value");
++        if (maximum && current) current->num = (maximum->num * level) >> 16;
++      }
++    }
++    return snapshot;
++  }
++  return props;
+ }
+ 
+ bool conforms(const Node& n, const std::string& cls) {
+@@ -992,6 +1012,41 @@ bool parse_matching(const std::string& s, Value* m) {
+   return XmlParser(s).parse(m);
+ }
+ 
++// XNU's osfmk/device/device.defs: both set-properties requests carry one
++// out-of-line io_buf_ptr_t. IOKitUser serializes the dictionary into that buffer.
++int32_t set_backlight_properties(const Node& service, const Request& rq) {
++  uint32_t count = 0;
++  if (rq.data_size != sizeof count || rq.nool != 1 || rq.ool_size > 4096 ||
++      !vm::range_in_guest(rq.ool_addr, rq.ool_size)) return kIOReturnBadArgument;
++  memcpy(&count, rq.data, sizeof count);
++  if (!count || count != rq.ool_size) return kIOReturnBadArgument;
++  std::vector<uint8_t> bytes(count);
++  iovec local{bytes.data(), bytes.size()};
++  iovec remote{reinterpret_cast<void*>(rq.ool_addr), bytes.size()};
++  if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != count) return kIOReturnBadArgument;
++
++  Value properties;
++  if (!BinParser(bytes.data(), bytes.size(), true).parse(&properties) || properties.t != Value::kDict)
++    return kIOReturnBadArgument;
++
++  // iPadOS 27's CoreBrightness behavior is documented by UniXNU's ShengBacklight.
++  // The same write on iOS is in signed 16.16 nits, not a fraction of full brightness.
++  const Value* nits = properties.get("brightness-nits");
++  if (!nits) return 0;  // e.g. brightness-nits-cap is not a level request
++  if (nits->t != Value::kNumber) return kIOReturnBadArgument;
++  const Value* maximum = service.props.get("LmaxProduct");
++  if (!maximum || maximum->t != Value::kData || maximum->s.size() != 4) return kIOReturnBadArgument;
++  uint32_t max_nits;
++  memcpy(&max_nits, maximum->s.data(), sizeof max_nits);
++  if (max_nits == 0) return kIOReturnBadArgument;
++  const int32_t requested = static_cast<int32_t>(nits->num);
++  const uint64_t positive_nits = static_cast<uint64_t>(std::max(requested, 0));
++  const uint32_t level = std::min<uint64_t>(0x10000, (positive_nits << 16) / max_nits);
++  hostlink::brightness(level, true);
++  ILOG(kFrames, "backlight: pid %d brightness-nits %d (16.16) -> IDBR %#x", getpid(), requested, level);
++  return 0;
++}
++
+ std::string describe(const Value& m) {
+   std::string x;
+   xml(x, m);
+@@ -1131,10 +1186,9 @@ struct Swap {
+   uint64_t queued_ns = 0;  // when SwapEnd gave it, CLOCK_MONOTONIC: the host times the frame from it
+   bool blank = false;      // no swap: the panel is turned off, and shows no surface
+ };
+-// How long a swap waits for its picture before it is shown as it is.
+-constexpr uint32_t kSwapWaitMs = 1000;
+ 
+ std::mutex g_swaps_lock;
++std::mutex g_frame_stats_lock;
+ std::condition_variable g_swaps_changed;
+ std::deque<Swap> g_swaps;
+ int g_swaps_pid = 0;  // the process whose thread shows them
+@@ -1149,6 +1203,7 @@ uint64_t frames_now_ms() { return frames_now_ns() / 1000000; }
+ // --log frames: once a second while swaps come, how many were shown, and how long they stood
+ // behind the swaps before them and then waited for their pictures (mean and longest).
+ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
++  std::lock_guard<std::mutex> hold(g_frame_stats_lock);
+   static uint64_t since = 0, shown = 0, queued = 0, waited = 0, longest = 0, last_queued = 0, last_shown = 0;
+   // Each swap of the second as "a+b": the milliseconds from the swap before's SwapEnd to its
+   // own, and from its own SwapEnd until it was shown; '<' before one given before the swap
+@@ -1163,7 +1218,7 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
+   if (now - taken_ms > longest) longest = now - taken_ms;
+   if (each_len < 880)
+     each_len += snprintf(each + each_len, sizeof each - each_len, " %s%llu+%llu", queued_ms < last_shown ? "<" : "",
+-                         (unsigned long long)(last_queued ? queued_ms - last_queued : 0),
++                         (unsigned long long)(last_queued && queued_ms >= last_queued ? queued_ms - last_queued : 0),
+                          (unsigned long long)(now - queued_ms));
+   last_queued = queued_ms, last_shown = now;
+   if (now - since < 1000) return;
+@@ -1200,13 +1255,22 @@ void* show_swaps(void*) {
+     if (swap.blank) {
+       // The GPU's host shows the surface no longer, so the compositor may let go of it.
+       if (g_front_on_host.exchange(false)) gpu::present_surface(0);
++      for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
++      shown.clear();
+       continue;
+     }
+     const uint64_t taken_ms = frames_now_ms();
+-    for (const SwapEvent& e : swap.waits)
+-      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
+-        ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
+-             (unsigned long long)e.name, (unsigned long long)e.value);
++    for (const SwapEvent& e : swap.waits) {
++      uint64_t reached = 0;
++      const int32_t result = gpu::event_wait(e.name, e.value, g_swap_wait_ms, &reached);
++      if (!result && log_on(Log::kFrames) && frames_now_ms() - taken_ms >= 1000)
++        ILOG(kFrames, "framebuffer: swap %u reached %llu after %llu ms", swap.id,
++             (unsigned long long)reached, (unsigned long long)(frames_now_ms() - taken_ms));
++      if (result != 0)
++        ILOG(kMissing, "framebuffer: swap %u event %llu wait failed (%#x, value %llu, wanted %llu)", swap.id,
++             (unsigned long long)e.name, static_cast<uint32_t>(result), (unsigned long long)reached,
++             (unsigned long long)e.value);
++    }
+     bool copied = false;
+     if (swap.surface) present(swap.id, swap.surface, true, &copied, swap.queued_ns);
+     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
+@@ -1251,7 +1315,12 @@ void swap_end(Swap swap) {
+     // No thread of this process shows swaps (yet, or it was a fork's parent's).
+     if (swap.waits.empty() && swap.signals.empty()) {
+       hold.unlock();
+-      if (swap.surface) present(swap.id, swap.surface);
++      if (swap.surface) {
++        const uint64_t started = frames_now_ms();
++        present(swap.id, swap.surface);
++        // Software swaps bypass show_swaps. Use the same timing format for both paths.
++        if (log_on(Log::kFrames)) frames_note(started, started);
++      }
+       return;
+     }
+     g_swaps.clear();
+@@ -1275,6 +1344,7 @@ void swap_end(Swap swap) {
+ void reset_after_fork() {
+   // Held, perhaps, by a thread that is not here; the swaps in it are the parent's to show.
+   new (&g_swaps_lock) std::mutex();
++  new (&g_frame_stats_lock) std::mutex();
+   new (&g_swaps_changed) std::condition_variable();
+   g_swaps.clear();
+   g_swaps_pid = 0;
+@@ -1395,8 +1465,8 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
+ // IOSharedDataQueue::enqueue. Lock held. Nothing before the client has given its port: the
+ // reader is only told when the queue goes from empty to not, so an event queued before then
+ // would leave every later one unread.
+-void hid_enqueue(HidService& d, const void* data, uint32_t size) {
+-  if (!d.queue || !d.notify_port) return;
++bool hid_enqueue(HidService& d, const void* data, uint32_t size) {
++  if (!d.queue || !d.notify_port) return false;
+   uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
+   uint32_t tail = __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE);
+   uint8_t* entries = reinterpret_cast<uint8_t*>(d.queue + 3);
+@@ -1412,21 +1482,23 @@ void hid_enqueue(HidService& d, const void* data, uint32_t size) {
+       memcpy(entries + 4, data, size);
+       new_tail = entry;
+     } else {
+-      return;  // full: the event is lost
++      return false;  // full: the event is lost
+     }
+   } else if (head - tail > entry) {
+     memcpy(entries + tail, &size, 4);
+     memcpy(entries + tail + 4, data, size);
+     new_tail = tail + entry;
+   } else {
+-    return;
++    return false;
+   }
+   __atomic_store_n(&d.queue[2], new_tail, __ATOMIC_RELEASE);
+   if (tail == __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE)) {
+     // Data available: an empty message to the notification port.
+     uint32_t msg[6] = {20 /*MAKE_SEND*/, 24, d.notify_port, 0, 0, 0};
+-    ipc::kernel_send(d.notify_port, 20, reinterpret_cast<const uint8_t*>(msg), sizeof msg);
++    const auto result = ipc::kernel_send(d.notify_port, 20, reinterpret_cast<const uint8_t*>(msg), sizeof msg);
++    if (result) ILOG(kFrames, "hid: notification %u failed: %#llx", d.notify_port, (unsigned long long)result);
+   }
++  return true;
+ }
+ 
+ struct HidEventHeader {
+@@ -1549,7 +1621,11 @@ void enqueue_key(HidService& d, uint32_t usage_page, uint32_t usage, bool down,
+   q.e.usage = static_cast<uint16_t>(usage);
+   q.e.down = down;
+   q.e.press_count = 1;
+-  hid_enqueue(d, &q, sizeof q);
++  const bool queued = hid_enqueue(d, &q, sizeof q);
++  ILOG(kFrames, "hid: key %#x:%#x %s %s (notify %u, head %u, tail %u, ticks %llu)", usage_page, usage,
++       down ? "down" : "up", queued ? "queued" : "dropped", d.notify_port,
++       d.queue ? __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE) : 0,
++       d.queue ? __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE) : 0, (unsigned long long)q.h.timestamp);
+ }
+ 
+ // A wheel's turn is a scroll event along y (a watch's Digital Crown: UIKit makes its wheel
+@@ -1786,7 +1862,8 @@ void input_from_host(const hostlink::Input& in) {
+     g_ringer_on = in.b != 0;
+     if (HidService* d = hid_service_for(kUsagePageTelephony, kUsageTelephonyPhone)) enqueue_key(*d, kUsagePageTelephony, kUsageRinger, g_ringer_on);
+   } else if (in.kind == hostlink::Input::kKey) {
+-    if (HidService* d = hid_service_for(kUsagePageConsumer, kUsageConsumerControl)) enqueue_key(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
++    if (HidService* d = hid_service_for(kUsagePageConsumer, kUsageConsumerControl))
++      enqueue_key(*d, in.a >> 16, in.a & 0xffff, in.b != 0, mach_time_of(d->input_time, in.time_ns));
+   } else if (in.kind == hostlink::Input::kWheel) {
+     if (HidService* d = hid_service_for(kUsagePageConsumer, kUsageConsumerControl)) wheel_from_host(*d, in.y);
+   } else if (in.kind == hostlink::Input::kSensor) {
+@@ -1884,7 +1961,8 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
+ // Accepting clients answer success with zeroed outputs of the sizes asked for.
+ bool accepting(const std::string& cls) {
+   return cls == "AppleMobileFileIntegrity" || cls == "IOKitDiagnostics" || cls == "AppleSEPManager" ||
+-         cls == "AppleKeyStore" || cls == "IOPMrootDomain" || cls == "IOMobileFramebufferShim";
++         cls == "AppleKeyStore" || cls == "IOPMrootDomain" || cls == "IOMobileFramebufferShim" ||
++         cls == "AppleARMBacklight";
+ }
+ 
+ // The layout properties of an IOSurface creation dictionary.
+@@ -2023,6 +2101,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       Value m;
+       if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
+       std::vector<int> found = match_all(m);
++      // --log frames: what the firmware asks for around the display, to learn which service
++      // brightness goes to (no such service here yet; the slider snaps back).
++      if (log_on(Log::kFrames)) {
++        std::string asked = describe(m), lower = asked;
++        for (auto& c : lower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
++        if (lower.find("acklight") != std::string::npos || lower.find("dcp") != std::string::npos ||
++            lower.find("display") != std::string::npos)
++          logf("panel: match %s -> %zu", asked.c_str(), found.size());
++      }
+       ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
+       else out.ports.push_back(iterator_port(found));
+@@ -2204,8 +2291,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+     }
+     case 2811: case 2878: case 2888: {  // get_properties (XML), _bin, _bin_buf(buf, bufsize)
+       if (!need_node()) return true;
+-      Value all = g_nodes[node].props;
+-      if (node == g_battery) read_battery(all);
++      Value snapshot;
++      Value all = node_properties(node, snapshot);
+       if (all.t != Value::kDict) all.t = Value::kDict;
+       std::vector<uint8_t> bytes;
+       if (rq.id == 2811) {
+@@ -2276,6 +2363,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       // The event queue.
+       std::lock_guard<std::mutex> hold(g_hid_lock);
+       HidService* h = hid_service(g_conns[rq.kobj_data].node);
++      ILOG(kFrames, "hid: queue mapped by pid %d for %s (page %#x)", getpid(),
++           g_nodes[h->node].name.c_str(), h->usage_page);
+       if (!h->queue) {
+         uint64_t addr = 0;
+         if (vm::map_anon(&addr, kHidQueueBytes, 0, 1 /*ANYWHERE*/, PROT_READ | PROT_WRITE) != 0) {
+@@ -2296,11 +2385,22 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       if (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+           conforms(g_nodes[g_conns[rq.kobj_data].node], "IOHIDEventService")) {
+         std::lock_guard<std::mutex> hold(g_hid_lock);
+-        hid_service(g_conns[rq.kobj_data].node)->notify_port = rq.nports ? rq.ports[0] : 0;
++        HidService* h = hid_service(g_conns[rq.kobj_data].node);
++        h->notify_port = rq.nports ? rq.ports[0] : 0;
++        ILOG(kFrames, "hid: notify port %u set by pid %d for %s", h->notify_port, getpid(),
++             g_nodes[h->node].name.c_str());
+       }
+       return true;
+-    case 2828: case 2821: case 2816: case 2832: case 2890: case 2851:
+-      // set_properties, connect_set_properties,
++    case 2828: case 2821: {  // registry_entry_set_properties, connect_set_properties
++      if (rq.id == 2821 && kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size())
++        node = g_conns[rq.kobj_data].node;
++      if (node >= 0 && conforms(g_nodes[node], "IOHIDEventService")) motion_properties(node, rq);
++      const int32_t result = node >= 0 && g_nodes[node].cls == "AppleARMBacklight"
++                                 ? set_backlight_properties(g_nodes[node], rq) : 0;
++      out.u32(result);
++      return true;
++    }
++    case 2816: case 2832: case 2890: case 2851:
+       // service_close, wait_quiet(_with_options), acknowledge_notification
+       if (rq.id == 2816 && kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+           g_nodes[g_conns[rq.kobj_data].node].cls == "IOHIDResource") {
+@@ -2313,13 +2413,6 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         if (conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass)) gpu::close(g_conns[rq.kobj_data].type);
+         release_fast_path(g_conns[rq.kobj_data]);
+       }
+-      if (rq.id == 2828 || rq.id == 2821) {
+-        const int n = rq.id == 2828 ? node
+-                      : (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size()) ? g_conns[rq.kobj_data].node
+-                                                                                    : -1;
+-        if (n >= 0 && conforms(g_nodes[n], "IOHIDEventService")) motion_properties(n, rq);
+-        out.u32(0);  // result
+-      }
+       return true;
+     case 2831:  // io_service_get_busy_state
+       out.u32(0);
+@@ -2360,6 +2453,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+             g_button_reader = getpid();
+           }
+         }
++        ILOG(kFrames, "hid: service opened by pid %d: %s (%s), page %#x", getpid(),
++             g_nodes[node].name.c_str(), g_nodes[node].cls.c_str(), h->usage_page);
+         hostlink::set_input_sink(input_from_host);
+         hostlink::start();
+       }
+@@ -2518,6 +2613,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       } else if (cls == "IOMobileFramebufferShim") {
+         // The panel (iPhone14,7's is 1170 x 2532 at 460 ppi). Everything else answers
+         // success with zeros.
++        if (selector < 4 || selector > 6) {
++          // Every scalar, to tell a brightness (16.16 in 0..1) from a rectangle or a state.
++          char args[160] = {};
++          int n = 0;
++          for (size_t i = 0; i < scalars.size() && i < 4 && n < 140; ++i)
++            n += snprintf(args + n, sizeof args - n, " %#llx", (unsigned long long)scalars[i]);
++          ILOG(kFrames, "panel: method %u (scalars %zu:%s inputs %zu/%u)", selector, scalars.size(), args,
++               inband.size(), inband_out);
++        }
+         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
+           oscal[0] = kPanelWidth;
+           oscal[1] = kPanelHeight;
+@@ -2526,16 +2630,17 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: mm, two floats
+           float mm[2] = {kPanelWidth * 25.4f / kPanelPpi, kPanelHeight * 25.4f / kPanelPpi};
+           memcpy(obytes.data(), mm, 8);
++        } else if (selector == 50 && !scalars.empty()) {  // SetBrightness: 16.16 level
++          hostlink::brightness(static_cast<uint32_t>(scalars[0]));
+         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
+           const bool on = scalars[0] != 0;
+-          g_panel_on->store(on, std::memory_order_release);
+           hostlink::power(on);
+           if (!on) swaps_blank();
+         } else if (selector == 18 && scalar_out >= 1) {  // IsMainDisplay
+           // The virtual framebuffer drives the sole built-in panel.
+           oscal[0] = 1;
+         } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState
+-          oscal[0] = g_panel_on->load(std::memory_order_acquire);
++          oscal[0] = hostlink::powered();
+         } else if (selector == 4 && scalar_out >= 1) {  // SwapBegin -> swap id
+           static uint32_t swap_id = 0;
+           oscal[0] = ++swap_id;
+diff --git a/kernel/iokit.h b/kernel/iokit.h
+index 9afdb98..4bd388d 100644
+--- a/kernel/iokit.h
++++ b/kernel/iokit.h
+@@ -11,6 +11,9 @@ namespace idroid::iokit {
+ // Allocates the shared input queue before guest processes fork.
+ void init_input();
+ 
++// Maximum wait per display event, set before guest processes start.
++extern uint32_t g_swap_wait_ms;
++
+ // Answers an IOKit MIG request (ids 2800..2899) sent to the main port or to an IOKit
+ // object. Returns false if the routine is not one handled here.
+ bool serve(mig::Kobj kind, const mig::Request& rq, mig::ReplySpec& out);
+@@ -29,7 +32,4 @@ void init();
+ // In a fork's child: the display's swaps are shown by a thread of the parent's.
+ void reset_after_fork();
+ 
+-// Allocate the built-in display state once, before the first guest fork.
+-void init_panel_power();
+-
+ }  // namespace idroid::iokit
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index d49e955..e98c92c 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -27,7 +27,6 @@
+ #include "iokit.h"
+ #include "shm.h"
+ #include "proc.h"
+-#include "iokit.h"
+ #include "iosurface.h"
+ #include "memobj.h"
+ #include "vm.h"
+@@ -43,7 +42,7 @@ namespace {
+ void usage() {
+   fprintf(stderr,
+           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+-          "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
++          "[--panel-port N] [--refresh HZ] [--swap-wait-ms N] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
+           "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "
+           "/guest/program [args...]\n");
+   exit(2);
+@@ -133,6 +132,12 @@ int main(int argc, char** argv) {
+         proc::g_panel_env = beat;
+       }
+     }
++    else if (!strcmp(argv[i], "--swap-wait-ms") && i + 1 < argc) {
++      char* end;
++      const unsigned long ms = strtoul(argv[++i], &end, 10);
++      if (*end || !ms || ms > 60000) usage();
++      iokit::g_swap_wait_ms = static_cast<uint32_t>(ms);
++    }
+     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
+     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
+@@ -170,7 +175,7 @@ int main(int argc, char** argv) {
+     }
+   }
+   shm::init();
+-  iokit::init_panel_power();
++  hostlink::init();
+   battery::init();  // before the first fork: every guest process reads the same report
+   iokit::init();
+   if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
+diff --git a/kernel/mig.cpp b/kernel/mig.cpp
+index f2a9f45..d9dc0ac 100644
+--- a/kernel/mig.cpp
++++ b/kernel/mig.cpp
+@@ -260,6 +260,10 @@ bool parse(Request& rq) {
+         p += 12;
+       } else {
+         if (end - p < 16) return false;
++        if (type == 1 && rq.nool++ == 0) {  // MACH_MSG_OOL_DESCRIPTOR
++          memcpy(&rq.ool_addr, p, 8);
++          memcpy(&rq.ool_size, p + 12, 4);
++        }
+         p += 16;  // OOL, OOL ports, guarded port
+       }
+     }
+diff --git a/kernel/mig.h b/kernel/mig.h
+index 17e382a..d155cda 100644
+--- a/kernel/mig.h
++++ b/kernel/mig.h
+@@ -26,6 +26,9 @@ struct Request {
+   uint32_t data_size = 0;
+   uint32_t nports = 0;
+   uint32_t ports[8] = {};
++  uint64_t ool_addr = 0;  // first out-of-line memory descriptor, still in the caller
++  uint32_t ool_size = 0;
++  uint32_t nool = 0;
+ };
+ 
+ // Locates the inline data and the port descriptors of a request.
+diff --git a/scripts/build-gpu.sh b/scripts/build-gpu.sh
+index e695e0a..cc07b44 100755
+--- a/scripts/build-gpu.sh
++++ b/scripts/build-gpu.sh
+@@ -2,7 +2,7 @@
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ # Builds the GPU path's three parts into build/gpu (the sources: scripts/gpu-sources.sh).
+-#   scripts/build-gpu.sh [lib] [bundle] [host] [record]     (default: lib bundle host)
++#   scripts/build-gpu.sh [lib] [bundle] [host] [record] [linux-host] (default: lib bundle host)
+ #
+ #   lib     reims-vgpu's host library for Android arm64, laid out as `cargo xtask dist` lays
+ #           one out on Linux: build/gpu/dist/lib/libreims_vgpu.so, bin/reims-vgpu-compile (the
+@@ -18,6 +18,9 @@
+ #           ../lib, and beside the host, where an app's package has it).
+ #   record  record-device (gpu/record), which writes the record of a device's answers that
+ #           ikernel --gpu-record reads: build/gpu/host/bin/record-device.
++#   linux-host  native Linux gpu-host, libreims_vgpu and its shader compiler in
++#               build/gpu/linux-host. Uses the system Vulkan loader and needs the Rust
++#               toolchain and SDL3's build dependencies. No Android NDK or iOS SDK needed.
+ #   driver  what gpu-host --driver takes, where the device's own driver is below metal2vulkan's
+ #           floor (Qualcomm's for the Adreno 740: no shaderInt64): Mesa's Turnip built for Android
+ #           on KGSL, libidroid_vulkan.so (gpu/host/vulkan_shim.c) and libadrenotools' hooks, in
+@@ -146,6 +149,25 @@ build_record() {
+     echo "built $H/bin/record-device"
+ }
+ 
++build_linux_host() {
++    local H=$GPU_OUT/linux-host
++    (cd "$RVG" &&
++        cargo rustc --release -p reims-vgpu-c --lib --crate-type cdylib \
++            --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&
++        cargo build --release -p reims-vgpu-c -p reims-vgpu-vulkan \
++            --no-default-features --features reims-vgpu-c/vulkan --bin reims-vgpu-compile)
++    local target=${CARGO_TARGET_DIR:-$RVG/target}
++    [[ $target = /* ]] || target=$RVG/$target
++    mkdir -p "$H"
++    cp "$target/release/libreims_vgpu_c.so" "$H/libreims_vgpu.so"
++    cp "$target/release/reims-vgpu-compile" "$H/"
++    "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
++        -I "$RVG/crates/reims-vgpu-c/include" -I "$RVG/crates/reims-vgpu-graphics/include" \
++        -I "$RVG/guest/kext/src" -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" -o "$H/gpu-host" \
++        -L "$H" -lreims_vgpu -ldl -pthread -Wl,-rpath,'$ORIGIN'
++    echo "built $H/gpu-host"
++}
++
+ # Runs a command with its output in a log of its own, and that log's end on the terminal where it
+ # fails: a CI run shows why, the log keeps the rest.
+ logged() {
+@@ -278,6 +300,7 @@ for part in "$@"; do
+         bundle) build_bundle ;;
+         host) build_host ;;
+         record) build_record ;;
++        linux-host) build_linux_host ;;
+         driver) build_driver ;;
+         *) echo "build-gpu.sh: no part '$part' (lib, bundle, host, record, driver)" >&2; exit 2 ;;
+     esac
+diff --git a/tests/host/iokittest.cpp b/tests/host/iokittest.cpp
+index 22090a3..f6994dc 100644
+--- a/tests/host/iokittest.cpp
++++ b/tests/host/iokittest.cpp
+@@ -60,7 +60,10 @@ int32_t method(uint32_t, uint32_t, const std::vector<uint64_t>&, const std::stri
+                std::vector<uint64_t>&, std::vector<uint8_t>&) { return 0; }
+ uint64_t event_port_open() { return 0; }
+ int32_t event_method(uint64_t, uint32_t, const std::vector<uint64_t>&, std::vector<uint64_t>&) { return 0; }
+-bool event_wait(uint64_t, uint64_t, uint32_t) { return true; }
++int32_t event_wait(uint64_t, uint64_t value, uint32_t, uint64_t* reached) {
++  *reached = value;
++  return 0;
++}
+ void event_signal(uint64_t, uint64_t) {}
+ bool present_surface(uint32_t, bool*, uint64_t, uint64_t) { return false; }
+ }  // namespace gpu
+@@ -69,7 +72,12 @@ namespace hostlink {
+ int g_refresh_hz = 60;
+ void start() {}
+ void set_input_sink(InputSink) {}
+-void power(bool) {}
++static bool panel_on = true;
++static uint32_t level = 0x10000;
++void power(bool on) { panel_on = on; }
++bool powered() { return panel_on; }
++void brightness(uint32_t value, bool) { level = value; }
++uint32_t brightness_level() { return level; }
+ void sensor_interval(Sensor, uint32_t) {}
+ void set_scanout(bool (*)(Picture*), void (*)()) {}
+ void changed(bool) {}
+diff --git a/tools/fwprep/data.go b/tools/fwprep/data.go
+index e9bd3eb..849ff20 100644
+--- a/tools/fwprep/data.go
++++ b/tools/fwprep/data.go
+@@ -92,7 +92,9 @@ func prepareData(root, ikernel string, lockscreen bool) error {
+ 		return err
+ 	}
+ 	if lockscreen {
+-		os.Remove(filepath.Join(managed, "com.apple.springboard.plist"))
++		if err := os.Remove(filepath.Join(managed, "com.apple.springboard.plist")); err != nil && !os.IsNotExist(err) {
++			return err
++		}
+ 	} else if err := writePlist(filepath.Join(managed, "com.apple.springboard.plist"), map[string]any{"SBDontLockEver": true}); err != nil {
+ 		return err
+ 	}
+diff --git a/tools/fwprep/main.go b/tools/fwprep/main.go
+index b7e2ca2..d8e9365 100644
+--- a/tools/fwprep/main.go
++++ b/tools/fwprep/main.go
+@@ -6,7 +6,7 @@
+ //
+ //	fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]   all of it (what the app runs)
+ //	fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] DIR      the shared cache (cache.go)
+-//	fwprep registry DEVICETREE OUT.bin                       the IOKit registry (registry.go)
++//	fwprep registry [-backlight] DEVICETREE OUT.bin          the IOKit registry (registry.go)
+ //	fwprep registry -root DIR [DEVICETREE]                   the root's, again if an older fwprep
+ //	                                                         made it (what the app runs at boot)
+ //	fwprep data -root DIR -ikernel PATH [-lockscreen]        the Data volume's restore leftovers
+@@ -67,7 +67,7 @@ func usage() {
+        fwprep decrypt IMAGE.aea OUT
+        fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] DIR
+        fwprep camera ROOT PROVIDER CAPABILITIES.json
+-       fwprep registry DEVICETREE OUT.bin
++       fwprep registry [-camera] [-backlight] DEVICETREE OUT.bin
+        fwprep registry -root DIR [DEVICETREE]
+        fwprep data -root DIR -ikernel PATH [-lockscreen]
+        fwprep job -root DIR`)
+diff --git a/tools/fwprep/registry.go b/tools/fwprep/registry.go
+index bb102ab..69629cb 100644
+--- a/tools/fwprep/registry.go
++++ b/tools/fwprep/registry.go
+@@ -356,7 +356,49 @@ func cameraServices(id *ids) []*regNode {
+ 	}
+ }
+ 
++// The standalone panel owns the physical backlight. Publish the OS-facing types
++// described by UniXNU's ShengBacklight, using the input device tree's own curve.
++func backlightProperties(n *dtNode) vDict {
++	if table, ok := n.prop("backlight-marketing-table"); ok && len(table) >= 8 && len(table)%4 == 0 {
++		min, _ := n.prop("LminProduct")
++		mid, _ := n.prop("LmidProduct")
++		max, _ := n.prop("LmaxProduct")
++		dbvMin, _ := n.prop("DBVMin")
++		dbvMax, _ := n.prop("DBVMax")
++		if len(min) == 4 && len(mid) == 4 && len(max) == 4 && len(dbvMin) == 4 && len(dbvMax) == 4 {
++			lo, middle, hi := le.Uint32(min), le.Uint32(mid), le.Uint32(max)
++			levelMin, levelMax := le.Uint32(dbvMin), le.Uint32(dbvMax)
++			if lo > 0 && lo < middle && middle < hi && hi <= 0x7fffffff && levelMin < levelMax {
++				minMilli, maxMilli := uint64(lo)*1000>>16, uint64(hi)*1000>>16
++				return vDict{
++					{"backlight-control", vBool(true)},
++					{"IODisplayParameters", vDict{
++						{"brightness", vDict{{"min", vU32(levelMin)}, {"max", vU32(levelMax)}, {"value", vU32(levelMax)}}},
++						{"BrightnessMilliNits", vDict{{"min", vU32(minMilli)}, {"max", vU32(maxMilli)}, {"value", vU32(maxMilli)}}},
++					}},
++					{"backlight-marketing-table", vData(table)},
++					{"LminProduct", vU32(lo >> 16)}, {"LmidProduct", vU32(middle >> 16)}, {"LmaxProduct", vData(max)},
++					{"backlight-calibration-parameters", vDict{
++						{"lMinProduct", vU32(lo)}, {"lMidProduct", vU32(middle)}, {"lMaxProduct", vU32(hi)},
++						{"lMinPanel", vU32(lo)}, {"lMidPanel", vU32(middle)}, {"lMaxPanel", vU32(hi)},
++					}},
++				}
++			}
++		}
++	}
++	for _, child := range n.children {
++		if props := backlightProperties(child); props != nil {
++			return props
++		}
++	}
++	return nil
++}
++
+ func buildRegistry(dt *dtNode, camera bool) *regNode {
++	return buildRegistryForPanel(dt, camera, nil)
++}
++
++func buildRegistryForPanel(dt *dtNode, camera bool, backlight vDict) *regNode {
+ 	id := &ids{0x100000100}
+ 	deviceFills, deviceAdded = nil, phoneAdded
+ 	m, _ := dt.prop("model")
+@@ -365,6 +407,7 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
+ 		deviceFills, deviceAdded = watchFills, watchAdded
+ 	}
+ 	tree := dtToNodes(dt, id)
++	displayParams := vDict{{"brightness", vNum(0x7ff)}}
+ 	// Only services the kernel implements (or that are harmless when present) are published:
+ 	// a published service sends its clients down the hardware path.
+ 	services := []*regNode{
+@@ -384,6 +427,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
+ 		service("IOKitDiagnostics", "IOKitDiagnostics", base, nil, id),
+ 		service("IOUserServer", "IOUserServer", base, nil, id),
+ 	)
++	if backlight != nil {
++		services = append(services, service("backlight", "AppleARMBacklight", base, backlight, id))
++	}
+ 	// Storage: the NVMe-backed APFS container and its volumes, as the boot sees them.
+ 	media := []string{"IOMedia", "IOStorage", "IOService", "IORegistryEntry", "OSObject"}
+ 	const apfsContent = "41504653-0000-11AA-AA11-00306543ECAC"
+@@ -497,7 +543,8 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
+ 		disp0.children = append(disp0.children, &regNode{name: "disp0", class: "IOMobileFramebufferShim",
+ 			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
+ 			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
+-				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}})
++				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)},
++				{"IODisplayParameters", displayParams}}})
+ 	}
+ 	// The platform expert is named after the board and carries the device tree root's model
+ 	// and compatible; a tree without them is taken for the phone's.
+@@ -674,12 +721,19 @@ func readDeviceTree(path string) (*dtNode, []byte, error) {
+ }
+ 
+ // makeRegistry turns the phone's DeviceTree (an IM4P, or its payload) into registry.bin.
+-func makeRegistry(devicetree, out string, camera bool) error {
++func makeRegistry(devicetree, out string, camera, withBacklight bool) error {
+ 	dt, _, err := readDeviceTree(devicetree)
+ 	if err != nil {
+ 		return err
+ 	}
+-	return os.WriteFile(out, serializeRegistry(nodeValue(buildRegistry(dt, camera))), 0o644)
++	var backlight vDict
++	if withBacklight {
++		backlight = backlightProperties(dt)
++		if backlight == nil {
++			return fmt.Errorf("device tree has no usable backlight calibration")
++		}
++	}
++	return os.WriteFile(out, serializeRegistry(nodeValue(buildRegistryForPanel(dt, camera, backlight))), 0o644)
+ }
+ 
+ // Bump whenever what buildRegistry makes changes: a root made before is made again at its
+@@ -798,8 +852,12 @@ func registryCmd(args []string) error {
+ 	fl := flag.NewFlagSet("registry", flag.ExitOnError)
+ 	root := fl.String("root", "", "the root whose registry to make again if an older fwprep made it")
+ 	camera := fl.Bool("camera", false, "include the experimental D27 camera and preview scaler in an output registry")
++	backlight := fl.Bool("backlight", false, "publish the backlight for a standalone panel (direct registry output)")
+ 	fl.Parse(args)
+ 	if *root != "" {
++		if *backlight {
++			return fmt.Errorf("-backlight requires direct device tree and registry output paths")
++		}
+ 		if *camera || fl.NArg() > 1 {
+ 			usage()
+ 		}
+@@ -812,5 +870,5 @@ func registryCmd(args []string) error {
+ 	if fl.NArg() != 2 {
+ 		usage()
+ 	}
+-	return makeRegistry(fl.Arg(0), fl.Arg(1), *camera)
++	return makeRegistry(fl.Arg(0), fl.Arg(1), *camera, *backlight)
+ }
+diff --git a/tools/panel.py b/tools/panel.py
+index 0d4f2d8..c3a426e 100755
+--- a/tools/panel.py
++++ b/tools/panel.py
+@@ -9,6 +9,8 @@
+   tools/panel.py swipe 0.5 0.98 0.5 0.4 [seconds]
+   tools/panel.py key power|volup|voldown|home   # press and release a button (home: a watch's crown)
+   tools/panel.py crown 200                 # turn a watch's Digital Crown (negative: the other way)
++  tools/panel.py key 0x07:0x04            # send a HID page and usage (keyboard A)
++  tools/panel.py status                    # panel power and reported brightness
+   tools/panel.py wake                      # press the side button if the panel is off
+   tools/panel.py watch DIR [seconds]       # saves every frame received meanwhile
+   tools/panel.py rec swipe ... save DIR 5  # every 5th frame presented during the actions
+@@ -31,6 +33,7 @@ import zlib
+ FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
+ WHEEL = 0x52434449
+ SENSOR_RATE = 0x52534449
++BRIGHTNESS = 0x52424449  # 'IDBR', unsigned 16.16
+ AUDIO = 0x55414449
+ 
+ 
+@@ -45,13 +48,14 @@ def recv_exact(s, n):
+ 
+ 
+ def read_message(s):
+-    """('frame', (w, h, seq, rgba)) or ('power', on). Motion sensor rates (this has no
+-    sensors to send samples of) are passed over."""
++    """Read a frame or a panel power/brightness update."""
+     magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
+     while magic == SENSOR_RATE:
+         magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
+     if magic == POWER:
+         return "power", bool(a)
++    if magic == BRIGHTNESS:
++        return "brightness", a / 65536
+     assert magic == FRAME, hex(magic)
+     return "frame", (a, b, c, recv_exact(s, a * b * 4))
+ 
+@@ -63,6 +67,7 @@ class Frames(threading.Thread):
+         super().__init__(daemon=True)
+         self.sock, self.cond = sock, threading.Condition()
+         self.last, self.count, self.at, self.keep, self.on = None, 0, 0.0, None, None
++        self.brightness = None
+         self.closed = False
+ 
+     def run(self):
+@@ -72,6 +77,8 @@ class Frames(threading.Thread):
+                 with self.cond:
+                     if kind == "power":
+                         self.on = f
++                    elif kind == "brightness":
++                        self.brightness = f
+                     else:
+                         self.last, self.count, self.at = f, self.count + 1, time.time()
+                         if self.keep is not None:
+@@ -88,10 +95,8 @@ class Frames(threading.Thread):
+         """The newest frame once none has arrived for `quiet` seconds, or after twice that
+         if the screen keeps animating."""
+         with self.cond:
+-            while self.last is None and not self.closed:
+-                self.cond.wait()
+-            if self.last is None:
+-                raise EOFError("panel link closed")
++            if not self.cond.wait_for(lambda: self.last is not None or self.closed, 120) or self.last is None:
++                raise EOFError("no frame received from the panel")
+             end = time.time() + 2 * quiet
+             while time.time() - self.at < quiet and time.time() < end:
+                 self.cond.wait(min(quiet - (time.time() - self.at), end - time.time()) + 0.01)
+@@ -217,10 +222,15 @@ def main(argv):
+             acted = True
+             i += 1
+         elif cmd == "key":
+-            usage = {"power": 0x30, "volup": 0xE9, "voldown": 0xEA, "home": 0x40}[argv[i + 1]]
+-            s.sendall(struct.pack("<5I", KEY, 0x0C, usage, 1, 0))
++            name = argv[i + 1]
++            if ":" in name:
++                page, usage = (int(value, 0) for value in name.split(":"))
++            else:
++                page = 0x0C
++                usage = {"power": 0x30, "volup": 0xE9, "voldown": 0xEA, "home": 0x40}[name]
++            s.sendall(struct.pack("<5I", KEY, page, usage, 1, 0))
+             time.sleep(0.08)
+-            s.sendall(struct.pack("<5I", KEY, 0x0C, usage, 0, 0))
++            s.sendall(struct.pack("<5I", KEY, page, usage, 0, 0))
+             acted = True
+             i += 2
+         elif cmd == "crown":  # a watch's Digital Crown, turned: so far in all, in small steps
+@@ -230,6 +240,14 @@ def main(argv):
+                 time.sleep(0.02)
+             acted = True
+             i += 2
++        elif cmd == "status":
++            with frames.cond:
++                frames.cond.wait_for(
++                    lambda: (frames.on is not None and frames.brightness is not None) or frames.closed, 2)
++                power = {None: "unknown", True: "on", False: "off"}[frames.on]
++                level = "unreported" if frames.brightness is None else f"{frames.brightness:.1%}"
++                print(f"panel {power}, brightness {level}")
++            i += 1
+         elif cmd == "watch":
+             out = argv[i + 1]
+             i += 2
+diff --git a/tools/fwprep/dtdump/main.go b/tools/fwprep/dtdump/main.go
+new file mode 100755
+index 0000000..a0e8918
+--- /dev/null
++++ b/tools/fwprep/dtdump/main.go
+@@ -0,0 +1,166 @@
++// Dump an iPhone DeviceTree (an IM4P holding an LZFSE-compressed Apple device tree) as text.
++package main
++
++import (
++	"encoding/binary"
++	"fmt"
++	"os"
++	"strings"
++
++	"github.com/blacktop/lzfse-cgo"
++)
++
++type dtProp struct {
++	name  string
++	value []byte
++}
++
++type dtNode struct {
++	props    []dtProp
++	children []*dtNode
++}
++
++func parseDT(b []byte) (*dtNode, error) {
++	var node func(off int) (*dtNode, int, error)
++	node = func(off int) (*dtNode, int, error) {
++		if off+8 > len(b) {
++			return nil, 0, fmt.Errorf("short device tree")
++		}
++		nprops, nchildren := int(binary.LittleEndian.Uint32(b[off:])), int(binary.LittleEndian.Uint32(b[off+4:]))
++		off += 8
++		n := &dtNode{}
++		for i := 0; i < nprops; i++ {
++			if off+36 > len(b) {
++				return nil, 0, fmt.Errorf("short device tree")
++			}
++			name := string(b[off : off+32])
++			if i := strings.IndexByte(name, 0); i >= 0 {
++				name = name[:i]
++			}
++			length := binary.LittleEndian.Uint32(b[off+32:]) & 0x7fffffff
++			if off+36+int(length) > len(b) {
++				return nil, 0, fmt.Errorf("short device tree")
++			}
++			n.props = append(n.props, dtProp{name, b[off+36 : off+36+int(length)]})
++			off += 36 + int((length+3)&^3)
++		}
++		for i := 0; i < nchildren; i++ {
++			c, next, err := node(off)
++			if err != nil {
++				return nil, 0, err
++			}
++			n.children = append(n.children, c)
++			off = next
++		}
++		return n, off, nil
++	}
++	n, _, err := node(0)
++	return n, err
++}
++
++func im4pPayload(b []byte) ([]byte, error) {
++	header := func(p int) (tag byte, start, end int, err error) {
++		if p+2 > len(b) {
++			return 0, 0, 0, fmt.Errorf("short IM4P")
++		}
++		tag = b[p]
++		l := int(b[p+1])
++		start = p + 2
++		if l&0x80 != 0 {
++			n := l & 0x7F
++			if n > 4 || start+n > len(b) {
++				return 0, 0, 0, fmt.Errorf("bad IM4P length")
++			}
++			l = 0
++			for i := 0; i < n; i++ {
++				l = l<<8 | int(b[start+i])
++			}
++			start += n
++		}
++		if start+l > len(b) {
++			return 0, 0, 0, fmt.Errorf("short IM4P")
++		}
++		return tag, start, start + l, nil
++	}
++	tag, p, end, err := header(0)
++	if err != nil || tag != 0x30 {
++		return nil, fmt.Errorf("not an IM4P")
++	}
++	var fields [][]byte
++	var tags []byte
++	for p < end {
++		t, s, e, err := header(p)
++		if err != nil {
++			return nil, err
++		}
++		tags = append(tags, t)
++		fields = append(fields, b[s:e])
++		p = e
++	}
++	for i, t := range tags {
++		if t == 0x04 {
++			payload := fields[i]
++			if len(payload) >= 4 && string(payload[:4]) == "bvx2" {
++				out := lzfse.DecodeBuffer(payload)
++				if out == nil {
++					return nil, fmt.Errorf("lzfse decode failed")
++				}
++				return out, nil
++			}
++			return payload, nil
++		}
++	}
++	return nil, fmt.Errorf("no payload")
++}
++
++func dump(n *dtNode, depth int, path string) {
++	indent := strings.Repeat("  ", depth)
++	if depth > 0 {
++		fmt.Printf("%s%s\n", indent, path)
++	}
++	for _, p := range n.props {
++		text := ""
++		if len(p.value) <= 32 {
++			printable := true
++			for _, c := range p.value {
++				if c < 0x20 || c > 0x7e {
++					printable = false
++					break
++				}
++			}
++			if len(p.value) > 0 && printable {
++				text = " = \"" + string(p.value) + "\""
++			}
++		}
++		if text == "" && len(p.value) <= 16 {
++			words := make([]string, 0, len(p.value))
++			for i := 0; i+4 <= len(p.value); i += 4 {
++				words = append(words, fmt.Sprintf("%#x", binary.LittleEndian.Uint32(p.value[i:])))
++			}
++			text = " = [" + strings.Join(words, " ") + "]"
++		}
++		if text == "" {
++			text = fmt.Sprintf(" = %d bytes", len(p.value))
++		}
++		fmt.Printf("%s  %s%s\n", indent, p.name, text)
++	}
++	for i, c := range n.children {
++		dump(c, depth+1, fmt.Sprintf("[%d]", i))
++	}
++}
++
++func main() {
++	raw, err := os.ReadFile(os.Args[1])
++	if err != nil {
++		panic(err)
++	}
++	payload, err := im4pPayload(raw)
++	if err != nil {
++		panic(err)
++	}
++	tree, err := parseDT(payload)
++	if err != nil {
++		panic(err)
++	}
++	dump(tree, 0, "/")
++}

@@ -1,0 +1,37 @@
+#!/bin/busybox sh
+
+export PATH=/bin:/sbin
+BB=/bin/busybox
+
+$BB mount -t devtmpfs devtmpfs /dev
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB mount -t debugfs debugfs /sys/kernel/debug
+$BB mkdir -p /sys/fs/pstore
+$BB mount -t pstore pstore /sys/fs/pstore
+$BB --install -s /bin
+
+echo 'ares: initramfs is running'
+if [ -c /dev/kmsg ]; then
+    echo '<6>ares: initramfs mounted /dev, /proc and /sys' > /dev/kmsg
+fi
+
+if [ -c /dev/tty0 ]; then
+    {
+        printf '\033[2J\033[HRedmi K40 Gaming - kernel boot log\n'
+        $BB dmesg | $BB grep -vE '^(calling |initcall |probe of )' | $BB tail -n 48
+    } >/dev/tty1
+    (
+        while :; do
+            $BB getty -L -n -i -l /bin/sh 0 tty1
+            $BB sleep 1
+        done
+    ) &
+fi
+
+while :; do
+    if [ -c /dev/ttyGS0 ]; then
+        $BB getty -L -n -w -l /bin/sh 115200 ttyGS0 vt100
+    fi
+    $BB sleep 1
+done

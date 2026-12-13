@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+
+cd /mnt/idroid/guest
+test -f root/sbin/launchd
+logs=/run/idroid-boot
+mkdir -p "$logs"
+
+mark() {
+    read -r uptime _ </proc/uptime
+    printf '%s %s\n' "$uptime" "$1" >>"$logs/timing.log"
+}
+
+: >"$logs/timing.log"
+mark data-start
+mkdir -p /etc
+if ! grep -q '^idroid:' /etc/passwd 2>/dev/null; then
+    printf 'idroid:x:1000:1000:iDroid:/mnt/idroid/guest:/bin/sh\n' >> /etc/passwd
+fi
+if ! grep -q '^idroid:' /etc/group 2>/dev/null; then
+    printf 'idroid:x:1000:\n' >> /etc/group
+fi
+
+ulimit -c 0
+ikernel=/opt/idroid/ikernel
+fwprep=/opt/idroid/fwprep
+if [ -x ./ikernel ]; then ikernel=$PWD/ikernel; fi
+if [ -x ./fwprep ]; then fwprep=$PWD/fwprep; fi
+chpst -u idroid "$fwprep" data -lockscreen -root "$PWD/root" -ikernel "$ikernel" \
+    >"$logs/fwprep-data.log" 2>&1
+chpst -u idroid rm -f root/private/var/idroid/home-ready
+mark data-ready
+
+(
+    touch= keypad= power_key=
+    for name in /sys/class/input/event*/device/name; do
+        test -r "$name" || continue
+        input=${name%/device/name}
+        device=/dev/input/${input##*/}
+        case $(cat "$name") in
+            'FocalTech FT3658U') touch=$device ;;
+            mt6779-keypad) keypad=$device ;;
+            mtk-pmic-keys) power_key=$device ;;
+        esac
+    done
+    if [ -z "$touch" ]; then
+        echo 'FT3658U input device unavailable' >&2
+        exit 1
+    fi
+    timeout 900 sh -c 'until netstat -ltn | grep -q "127\.0\.0\.1:27042 "; do sleep 2; done'
+    exec ./ares-idroid-panel "$touch" 27042 "$keypad" "$power_key"
+) >"$logs/panel.log" 2>&1 &
+
+(
+    timeout 1800 sh -c 'until test -f root/private/var/idroid/home-ready; do sleep 2; done'
+    mark home-ready
+) >>"$logs/monitor.log" 2>&1 &
+
+set --
+# Only a routed PCM and a configured NV12 pipeline can be used here.
+if [ -x ./ares-idroid-audio ] && [ -c "${ARES_PCM:-}" ]; then
+    chown idroid:idroid "$ARES_PCM"
+    chpst -u idroid ./ares-idroid-audio "$ARES_PCM" >"$logs/audio.log" 2>&1 &
+fi
+if [ -x ./ares-idroid-camera ] && [ -n "${ARES_CAMERA_SIZE:-}" ]; then
+    for node in "${ARES_REAR:-}" "${ARES_FRONT:-}"; do
+        if [ -c "$node" ]; then chown idroid:idroid "$node"; fi
+    done
+    chpst -u idroid ./ares-idroid-camera "$ARES_CAMERA_SIZE" "${ARES_REAR:-}" "${ARES_FRONT:-}" >"$logs/camera.log" 2>&1 &
+fi
+if [ -x ./ares-idroid-battery ] && grep -aFq -- '--battery-socket' "$ikernel"; then
+    battery_dir=/run/idroid-battery
+    mkdir -p "$battery_dir"
+    chown idroid:idroid "$battery_dir"
+    chmod 700 "$battery_dir"
+    chpst -u idroid ./ares-idroid-battery "$battery_dir/socket" >"$logs/battery.log" 2>&1 &
+    set -- --battery-socket "$battery_dir/socket"
+fi
+
+mark launchd-start
+exec chpst -u idroid "$ikernel" --root "$PWD/root" \
+    "$@" --guest-env CA_DISABLE_ASYNCHRONOUS=1 --log frames /sbin/launchd >"$logs/ikernel.log" 2>&1

@@ -1,0 +1,43 @@
+#!/bin/busybox sh
+
+export PATH=/bin:/sbin
+
+setup_usb() (
+    set -e
+    mkdir -p /sys/kernel/config /run
+    mount -t configfs configfs /sys/kernel/config
+    mkdir /sys/kernel/config/usb_gadget/ares
+    cd /sys/kernel/config/usb_gadget/ares
+    echo 0x0525 > idVendor
+    echo 0xa4a7 > idProduct
+    echo 0xef > bDeviceClass
+    echo 0x02 > bDeviceSubClass
+    echo 0x01 > bDeviceProtocol
+    mkdir strings/0x409 configs/c.1 functions/acm.console functions/ncm.lan
+    echo 'Redmi K40 Gaming' > strings/0x409/product
+    echo '02:68:93:00:00:01' > functions/ncm.lan/dev_addr
+    echo '02:68:93:00:00:02' > functions/ncm.lan/host_addr
+    ln -s functions/acm.console configs/c.1/
+    ln -s functions/ncm.lan configs/c.1/
+    set -- /sys/class/udc/*
+    test -d "$1"
+    echo "${1##*/}" > UDC
+
+    ip link set lo up
+    ip link set "$(cat functions/ncm.lan/ifname)" up
+)
+
+if [ "$1" = usb ]; then
+    setup_usb
+    if [ "$?" -ne 0 ]; then
+        echo '<3>ares-idroid: USB setup failed; trying serial gadget' >/dev/kmsg
+        echo '' >/sys/kernel/config/usb_gadget/ares/UDC 2>/dev/null
+        insmod /opt/idroid/usb_f_serial.ko
+        insmod /opt/idroid/usb_f_obex.ko
+        insmod /opt/idroid/g_serial.ko
+    fi
+    exit
+fi
+
+# Reuse the verified ares init, with a hook after devtmpfs, procfs and sysfs are mounted.
+exec /init-ares

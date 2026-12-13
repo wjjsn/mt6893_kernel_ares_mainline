@@ -1,0 +1,26 @@
+#!/bin/busybox sh
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec >/dev/ttyAMA0 2>&1
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+fail() { echo "RADIO FAIL: $*"; dmesg | tail -50; poweroff -f; }
+echo 'RADIO: QEMU virt, no MT6893 hardware'
+uname -a
+for m in ares_nfc ares_fp; do
+    insmod /opt/ares/$m.ko || fail "$m"
+done
+for m in ares_conninfra ares_scp; do
+    if insmod /opt/ares/$m.ko; then fail "unexpected $m probe"; fi
+done
+for cmd in conn wifi gps scp nfc fp 'camera imx355' 'camera gc02m1' 'camera ov16a1q' 'camera ov64b40' audio; do
+    echo "check: $cmd"
+    if ares-hw $cmd; then fail "unexpected success: $cmd"; fi
+done
+if /opt/ares/hci up; then fail 'unexpected HCI'; fi
+if /opt/ares/pcm-test /dev/snd/pcmC0D0p; then fail 'unexpected PCM'; fi
+ares-hw status || fail status
+if dmesg | grep -Ei 'BUG:|Oops:|WARNING: CPU:|Unable to handle kernel|unknown symbol|invalid module format|segfault|unhandled signal'; then fail 'kernel log'; fi
+echo 'RADIO PASS: module loading and absent-device paths'
+poweroff -f
