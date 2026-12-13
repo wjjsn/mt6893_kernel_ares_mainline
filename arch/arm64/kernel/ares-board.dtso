@@ -16,8 +16,12 @@
 	compatible = "xiaomi,ares", "mediatek,mt6893";
 
 	aliases {
+		i2c2 = "/i2c2@11D01000";
 		i2c4 = "/i2c4@11D02000";
 		i2c5 = "/i2c5@11F00000";
+		i2c6 = "/i2c6@11F01000";
+		i2c7 = "/i2c7@11D03000";
+		i2c8 = "/i2c8@11D04000";
 		i2c9 = "/i2c9@11CB1000";
 		spi6 = "/spi6@1101d000";
 	};
@@ -76,10 +80,38 @@
 			};
 		};
 
+		ares_i2c2_pins: i2c2-pins {
+			pins {
+				pinmux = <PINMUX_GPIO141__FUNC_SCL2>, <PINMUX_GPIO142__FUNC_SDA2>;
+				input-enable;
+			};
+		};
+		ares_i2c8_pins: i2c8-pins {
+			pins {
+				pinmux = <PINMUX_GPIO122__FUNC_SCL8>, <PINMUX_GPIO123__FUNC_SDA8>;
+				input-enable;
+			};
+		};
+
 		ares_i2c4_pins: i2c4-pins {
 			pins {
 				pinmux = <PINMUX_GPIO139__FUNC_SCL4>,
 					 <PINMUX_GPIO140__FUNC_SDA4>;
+				input-enable;
+			};
+		};
+
+		ares_i2c6_pins: i2c6-pins {
+			pins {
+				pinmux = <PINMUX_GPIO200__FUNC_SCL6>, <PINMUX_GPIO201__FUNC_SDA6>;
+				input-enable;
+			};
+		};
+
+		ares_i2c7_pins: i2c7-pins {
+			pins {
+				pinmux = <PINMUX_GPIO124__FUNC_SCL7>,
+					 <PINMUX_GPIO125__FUNC_SDA7>;
 				input-enable;
 			};
 		};
@@ -105,6 +137,12 @@
 		reg = <0 0x11cb1100 0 0x100>, <0 0x11000900 0 0x80>;
 	};
 
+	i2c2@11D01000 {
+		reg = <0 0x11d01100 0 0x100>, <0 0x11000180 0 0x80>;
+	};
+	i2c8@11D04000 {
+		reg = <0 0x11d04100 0 0x100>, <0 0x11000780 0 0x80>;
+	};
 	i2c4@11D02000 {
 		/* Stock ch_offset_default selects the AP register bank. */
 		reg = <0 0x11d02100 0 0x100>, <0 0x11000380 0 0x80>;
@@ -143,6 +181,26 @@
 		interrupts = <222 IRQ_TYPE_LEVEL_HIGH>;
 
 		regulators {
+			ares_vcn33_wifi: ldo_vcn33_2 {
+				regulator-name = "VCN33_2";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+			ares_vcn33: ldo_vcn33_1 {
+				regulator-name = "VCN33_1";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+			ares_vcn18: ldo_vcn18 {
+				regulator-name = "VCN18";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+			ares_vcn13: ldo_vcn13 {
+				regulator-name = "VCN13";
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <1300000>;
+			};
 			ares_gpu_sram: ldo_vsram_others {
 				regulator-name = "VSRAM_OTHERS";
 				regulator-enable-ramp-delay = <240>;
@@ -203,6 +261,14 @@
 	};
 };
 
+&{/consys@18000000} {
+	power-domains = <&ares_gpu_pd MT6893_POWER_DOMAIN_CONN>;
+	vcn18-supply = <&ares_vcn18>;
+	vcn13-supply = <&ares_vcn13>;
+	vcn33-supply = <&ares_vcn33>;
+	vcn33wifi-supply = <&ares_vcn33_wifi>;
+};
+
 &{/scpsys@10006000} {
 	compatible = "mediatek,mt6893-scpsys", "syscon", "simple-mfd";
 
@@ -212,6 +278,10 @@
 		#power-domain-cells = <1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		power-domain@0 {
+			reg = <MT6893_POWER_DOMAIN_CONN>;
+		};
 
 		power-domain@1 {
 			reg = <MT6893_POWER_DOMAIN_MFG0>;
@@ -319,6 +389,29 @@
 	pinctrl-0 = <&ares_i2c5_pins>;
 };
 
+&{/i2c2@11D01000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_s_clk 1>, <&infracfg_ao_clk 112>;
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c2_pins>;
+};
+&{/i2c8@11D04000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_s_clk 4>, <&infracfg_ao_clk 112>;
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c8_pins>;
+};
+&{/i2c2@11D01000/camera_eeprom0@51} { status = "disabled"; };
+&{/i2c2@11D01000/camera_main@10} { status = "disabled"; };
+&{/i2c2@11D01000/camera_main_af@0c} { status = "disabled"; };
+&{/i2c8@11D04000/camera_eeprom2@52} { status = "disabled"; };
+&{/i2c8@11D04000/camera_eeprom3@50} { status = "disabled"; };
+&{/i2c8@11D04000/camera_main_two@37} { status = "disabled"; };
+&{/i2c8@11D04000/camera_main_two_af@0c} { status = "disabled"; };
+&{/i2c8@11D04000/camera_sub_two@1a} { status = "disabled"; };
+
 &{/i2c4@11D02000} {
 	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
 	clocks = <&imp_iic_wrap_s_clk 2>, <&infracfg_ao_clk 112>;
@@ -327,10 +420,60 @@
 	pinctrl-0 = <&ares_i2c4_pins>;
 };
 
+/* Unlike I2C4, I2C7 has no vendor ch_offset_default. Keep the base bank. */
+&{/i2c7@11D03000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_s_clk 3>, <&infracfg_ao_clk 112>;
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c7_pins>;
+};
+
+/* Both amplifiers share reset. Keep the stock boost and SDOUT settings. */
+&{/i2c7@11D03000/cs35l41@40} {
+	reset-gpios = <&pio 30 GPIO_ACTIVE_HIGH>;
+	interrupt-parent = <&pio>;
+	interrupts = <31 IRQ_TYPE_LEVEL_LOW>;
+	cirrus,gpio2-output-enable;
+	cirrus,gpio2-src-select = <4>;
+	sound-name-prefix = "SPK";
+};
+
+&{/i2c7@11D03000/cs35l41@42} {
+	reset-gpios = <&pio 30 GPIO_ACTIVE_HIGH>;
+	interrupt-parent = <&pio>;
+	interrupts = <113 IRQ_TYPE_LEVEL_LOW>;
+	cirrus,gpio2-output-enable;
+	cirrus,gpio2-src-select = <4>;
+	sound-name-prefix = "RCV";
+};
+
 /* These vendor camera clients overlap and have no mainline driver. */
 &{/i2c4@11D02000/camera_eeprom1@51} { status = "disabled"; };
 &{/i2c4@11D02000/camera_eeprom4@51} { status = "disabled"; };
 &{/i2c4@11D02000/camera_sub@10} { status = "disabled"; };
+
+&{/i2c6@11F01000} {
+	compatible = "mediatek,mt6893-i2c", "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_n_clk 1>, <&infracfg_ao_clk 112>;
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ares_i2c6_pins>;
+};
+
+&{/i2c6@11F01000/st21nfc@08} {
+	compatible = "xiaomi,ares-st21nfc";
+	interrupts = <11 IRQ_TYPE_LEVEL_HIGH>;
+	reset-gpios = <&pio 10 GPIO_ACTIVE_LOW>;
+	irq-gpios = <&pio 11 GPIO_ACTIVE_HIGH>;
+};
+
+&{/fingerprint} {
+	compatible = "xiaomi,ares-fp";
+	interrupts = <15 IRQ_TYPE_EDGE_RISING>;
+	reset-gpios = <&pio 14 GPIO_ACTIVE_LOW>;
+	vfp-supply = <&ares_vfp>;
+};
 
 &{/i2c5@11F00000/subpmic@34} {
 	compatible = "mediatek,mt6360";
@@ -368,6 +511,12 @@
 
 	regulator {
 		compatible = "mediatek,mt6360-regulator";
+
+		ares_vfp: ldo3 {
+			regulator-name = "VFP";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <3600000>;
+		};
 
 		ares_touch_vdd: ldo5 {
 			regulator-name = "VMCH";

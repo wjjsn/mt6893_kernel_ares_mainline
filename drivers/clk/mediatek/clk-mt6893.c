@@ -187,6 +187,8 @@ static const struct mtk_gate mt6893_infra_gates[] = {
 		 &mtk_clk_gate_ops_setclr),
 	GATE_MTK(16, "ifrao_uart1", "clk26m", &mt6893_infra0, 23,
 		 &mtk_clk_gate_ops_setclr),
+	GATE_MTK(21, "ifrao_btif", "axi_sel", &mt6893_infra0, 31,
+		 &mtk_clk_gate_ops_setclr),
 	GATE_MTK(31, "ifrao_ap_dma_pseudo", "axi_sel", &mt6893_infra1, 18,
 		 &mtk_clk_gate_ops_setclr),
 	GATE_MTK(37, "ifrao_ssusb", "usb_sel", &mt6893_infra2, 1,

@@ -9,7 +9,7 @@
 extern const u8 __dtbo_ares_board_begin[], __dtbo_ares_board_end[];
 
 static u8 ares_fdt[512 * 1024] __initdata __aligned(8);
-static u8 ares_overlay[16384] __initdata __aligned(8);
+static u8 ares_overlay[32768] __initdata __aligned(8);
 static bool ares_fdt_applied __initdata;
 
 struct ares_fdt_symbol {
